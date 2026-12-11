@@ -112,7 +112,7 @@ model_servers:
         effort: max
 ```
 
-`auto_approve: true` (default false; honored only in the trusted global config, never from a project config) approves every tool call without a prompt.
+`auto_approve: true` (default false; honored only in the trusted global config, never from a project config) approves tool calls without a prompt, except calls that match a built-in heuristic deny-list, which still ask: `sudo`/`rpm-ostree`/`dnf`, `systemctl`, destructive git (`reset --hard`, `clean`, `push`, `rebase`, ...), `podman`/`docker` state changes (`rm`, `rmi`, `system`, ... but not `run --rm`), `rm -r` with a target outside the project, disk tools, `kill`/`pkill`, recursive `chmod`/`chown`, `curl | sh`, any mention of `.ssh`, `.config`, `.bashrc`, `nextcuda`, `/etc/` etc., and file-writing tools aimed outside the project. `auto_approve_deny: [regex, ...]` adds your own patterns. This is a heuristic, not a sandbox; use isolation profiles for containment.
 
 `compact_at_percent: 80` (10-100, default 100) starts trimming/compacting history when it reaches that percent of the context window (applies to `context_size` and `context_limits` budgets).
 

@@ -12,12 +12,30 @@ pub enum ApprovalMode {
 
 impl App {
     pub fn approval_matches_current_policy(&self) -> bool {
-        if self.config.auto_approve {
-            return true;
-        }
         let fingerprint = self.config.python_policy_fingerprint();
         self.shell_approval_mode == ApprovalMode::Always
             && self.approval_policy_fingerprint.as_deref() == Some(fingerprint.as_str())
+    }
+
+    /// True when `tool_call` may run without asking: a session "Always Allow", or
+    /// `auto_approve` unless the call matches the safety deny-list.
+    pub fn tool_call_auto_approved(&self, tool_call: &ToolCall) -> bool {
+        if self.approval_matches_current_policy() {
+            return true;
+        }
+        if !self.config.auto_approve {
+            return false;
+        }
+        let cwd = std::env::current_dir()
+            .map(|path| path.display().to_string())
+            .unwrap_or_default();
+        crate::auto_approve::needs_manual_approval(
+            &tool_call.function.name,
+            &tool_call.function.arguments,
+            &cwd,
+            &self.config.auto_approve_deny,
+        )
+        .is_none()
     }
 
     pub fn clear_tool_approval(&mut self) {
@@ -493,8 +511,8 @@ fn dispatch_tool_call_outcome(
         app.stop_reason = format!("⏸ Waiting for your answer: {}", q_short);
         return AppEventOutcome::Continue;
     }
-    if app.approval_matches_current_policy() {
-        return AppEventOutcome::ToolApproved(true, true);
+    if app.tool_call_auto_approved(tool_call) {
+        return AppEventOutcome::ToolApproved(true, false);
     }
     app.show_approval_prompt = true;
     app.is_processing = false;

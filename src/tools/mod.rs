@@ -1097,6 +1097,7 @@ mod tests {
             watchers: Vec::new(),
             compact_at_percent: None,
             auto_approve: false,
+            auto_approve_deny: Vec::new(),
         };
         let tools = get_all_tools(&config);
         let shell = tools

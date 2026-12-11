@@ -587,6 +587,10 @@ pub struct Config {
     /// a project config cannot enable it). Default false.
     #[serde(default)]
     pub auto_approve: bool,
+    /// Extra regexes (matched against shell commands) that still require manual
+    /// approval under `auto_approve`; added to the built-in deny-list.
+    #[serde(default)]
+    pub auto_approve_deny: Vec<String>,
 }
 
 impl Config {

@@ -1451,7 +1451,11 @@ pub(crate) async fn handle_stream_event(
 
                 if context.app.tool_calls_processed_this_request
                     && context.app.pending_tool_call.is_some()
-                    && context.app.approval_matches_current_policy()
+                    && context
+                        .app
+                        .pending_tool_call
+                        .as_ref()
+                        .is_some_and(|call| context.app.tool_call_auto_approved(call))
                     && !context.app.tool_call_dispatched
                 {
                     dispatch_auto_approved_tool(
