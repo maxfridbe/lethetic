@@ -36,7 +36,15 @@ pub(crate) async fn run() -> Result<(), Box<dyn Error>> {
         return Ok(());
     }
     if cli.version {
-        println!("lethetic {}", env!("CARGO_PKG_VERSION"));
+        {
+            // yy.mmdd.## (Cargo stores 26.1211.1; the project convention pads the sequence).
+            let v = env!("CARGO_PKG_VERSION");
+            let shown = match v.rsplit_once('.') {
+                Some((head, seq)) => format!("{head}.{seq:0>2}"),
+                None => v.to_string(),
+            };
+            println!("lethetic {shown}");
+        }
         return Ok(());
     }
 
