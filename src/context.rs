@@ -874,7 +874,15 @@ impl ContextManager {
 
     fn trim_context(&mut self) {
         let files_tokens = self.all_cached_token_total();
-        let usable = self.max_tokens.saturating_sub(files_tokens);
+        let system_tokens = self
+            .system_prompt
+            .as_deref()
+            .map(estimate_tokens)
+            .unwrap_or_default();
+        let usable = self
+            .max_tokens
+            .saturating_sub(files_tokens)
+            .saturating_sub(system_tokens);
         let total_msg_tokens: usize = self.messages.iter().map(estimate_message_tokens).sum();
         if total_msg_tokens <= usable {
             return;
@@ -923,6 +931,55 @@ impl ContextManager {
                 keep
             });
         }
+        self.elide_active_request_bulk(usable);
+    }
+
+    /// When even the active request alone is over budget (a long tool-using turn),
+    /// shrink the bulk of its older messages (big tool outputs and big tool-call
+    /// arguments such as whole-file writes), oldest first, keeping the newest
+    /// messages intact. Without this the request overflows the model's window and
+    /// the provider rejects it.
+    fn elide_active_request_bulk(&mut self, usable: usize) {
+        const KEEP_TAIL: usize = 6;
+        const KEEP_CHARS: usize = 240;
+        let total = |messages: &[Message]| -> usize { messages.iter().map(estimate_message_tokens).sum() };
+        if total(&self.messages) <= usable {
+            return;
+        }
+        let end = self.messages.len().saturating_sub(KEEP_TAIL);
+        for index in 0..end {
+            if total(&self.messages) <= usable {
+                break;
+            }
+            let message = &mut self.messages[index];
+            if message.provider_content.is_some() {
+                continue;
+            }
+            if message.role == "tool" && message.content.len() > KEEP_CHARS * 2 {
+                let head: String = message.content.chars().take(KEEP_CHARS).collect();
+                message.content = format!(
+                    "{head}\n[... {} bytes of older tool output elided to fit the context window ...]",
+                    message.content.len() - head.len()
+                );
+            }
+            if let Some(calls) = message.tool_calls.as_mut() {
+                for call in calls {
+                    elide_long_strings(&mut call.function.arguments, KEEP_CHARS);
+                }
+            }
+        }
+    }
+}
+
+fn elide_long_strings(value: &mut serde_json::Value, keep: usize) {
+    match value {
+        serde_json::Value::String(text) if text.len() > keep * 2 => {
+            let head: String = text.chars().take(keep).collect();
+            *text = format!("{head}[... {} bytes elided to fit the context window ...]", text.len() - head.len());
+        }
+        serde_json::Value::Array(items) => items.iter_mut().for_each(|v| elide_long_strings(v, keep)),
+        serde_json::Value::Object(map) => map.values_mut().for_each(|v| elide_long_strings(v, keep)),
+        _ => {}
     }
 }
 

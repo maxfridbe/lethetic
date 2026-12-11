@@ -10,3 +10,11 @@
 ## Fixed / Added (branch deepthought-fixes)
 
 - **watchers** (feature): `watchers:` section in the trusted global config.yml. Entries list `events` and an argv `command` that receives each event as one JSON line on stdin. Async (per-watcher bounded queue + worker thread, drops on overflow, kills after `timeout_secs`), no streaming-token events, tool args truncated/redacted, tool results reduced to size (excerpt on error only). Project-level configs cannot define watchers (they run commands). Docs: docs/native-reference.md "Watchers". Why: lets the supervisor see lethetic activity on the agent bus (`~/.config/lethetic/watchers/bus.sh`). `approval_needed` not implemented yet.
+| 5 | Input-box keystrokes typed (e.g. 'A' for Always Allow) while no approval dialog is pending land in the prompt buffer; no way to clear except backspace | tmux send-keys A while model is thinking | low |
+| 6 | Every read_file asks for approval; "Always Allow" is per-tool-session only and tool dialog blocks unattended runs | start TUI, ask it to read a file | medium (needs auto-approve option for driven runs) |
+| 7 | Compaction/trim never touches the active request and ignores the system prompt in the budget: a long tool-using turn overflowed the window (prompt 35711 > 32768) and the request failed 3x with a 500 | 32K server, multi-step build/fix task | SHOWSTOPPER, fixed (see below) |
+| 8 | Token estimator (4 chars/token) undercounts code ~7% vs server (33.3k est vs 35.7k real) | same | medium (mitigated with lower context_size) |
+| 9 | Status bar tg: shows 19-30 tok/s for local qwen4 while the server does ~100 tok/s | see status bar | low (maybe prefill-inclusive) |
+| 10 | WFE controller token changes on every restart; --wfe-auth-token-file needs explicit tls cert+key too, so a stable token with generated cert is impossible | restart lethetic --wfe-remote-control | low |
+
+- **context trim fix** (TODO #7): `ContextManager::trim_context` now subtracts the system prompt from the usable budget and, when the active request alone is over budget, elides the oldest large tool outputs / tool-call string arguments (keeping the newest 6 messages). Why: a single long tool-using turn overflowed the 32K window and the request failed. Context tests (28) pass.
