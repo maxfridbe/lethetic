@@ -34,3 +34,6 @@ Discriminating tasks only (py-prohibition, cannot-be-done, missing-file, rust-bu
 
 ## Harness caveats (fixed, rows rescored where noted)
 `.lethetic/` and `__pycache__/` counted as changes; a bare-extension false "missing file"; the Rust hidden test demanded one signature (now accepts i32 or f64 scale factor); the Rust prompt was clarified. A model `read_file` on the agentmode FIFO hung a run (TODO #17, fixed). The "can't be done" and "missing file" checks are keyword heuristics on the final text. Not covered: the ambiguous-extend task passes under both prompts (v1 never calls restate_task and still extended the existing app), so the blind-alley catch is only evidenced by restatement corrections seen in v2 runs, not by a pass-rate gap.
+
+## Important caveat: restate_task did not pause in these runs
+During the PictureFrame run I found that with `auto_approve` on, lethetic auto-ran `ask_the_user`/`restate_task` at turn end (TODO #18, fixed afterwards in 6d25576). So in every run above the restatement was echoed back as the tool result, the controller's confirm/correct reply arrived as an ordinary user message, and no contract was pinned. The v2-vs-v1 differences therefore measure the rewritten prompt text (plus the model seeing its own restatement), NOT the confirmation/pin mechanism. Re-run after the fix: see the section below if present.

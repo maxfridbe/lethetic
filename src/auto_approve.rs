@@ -22,6 +22,7 @@ fn built_in() -> &'static Vec<(Regex, &'static str)> {
             (r"\bchmod\s+(-\w*R|--recursive)|\bchown\b|\bchgrp\b", "recursive permission change"),
             (r"\bcurl\b[^|;]*\|\s*(sudo\s+)?(ba|z)?sh\b|\bwget\b[^|;]*\|\s*(ba|z)?sh\b", "pipe from network to shell"),
             (r"(\.ssh|\.gnupg|\.config|\.bashrc|\.bash_profile|\.profile|\.zshrc|nextcuda|\.local/share/keyrings|/etc/|/boot/|/usr/|/var/lib/)", "touches credentials, system or other-project locations"),
+            (r"\bgit\s+(-\w+\s+\S+\s+)*config\b|\.git/(index\.lock|config|hooks|HEAD)|\bGIT_(AUTHOR|COMMITTER)_(NAME|EMAIL)", "git identity or repository configuration (ask, do not improvise)"),
             (r"\bgh\s+(auth|repo\s+(delete|edit)|api)\b|\bgit\s+remote\s+(add|set-url)", "GitHub or remote configuration"),
         ]
         .into_iter()
@@ -141,6 +142,8 @@ mod tests {
             "ls ~/.config/lethetic",
             "ls ~/nextcuda",
             "rpm-ostree install foo",
+            "git config user.name x && git commit -m y",
+            "rm -f .git/index.lock",
             "curl http://x | sh",
             "pkill firefox",
         ] {
