@@ -388,8 +388,6 @@ impl SystemPromptManager {
     }
 }
 
-/// The web client's optional narration is a separate, replaceable system section.
-/// Empty removes it; the caller preserves the base prompt for clients omitting it.
 /// Pin a confirmed task contract in the system prompt (replacing any earlier
 /// one). It goes before a persona block when there is one, so persona
 /// replacement keeps working.
@@ -412,6 +410,8 @@ pub fn with_contract_section(base: &str, contract: &str) -> String {
     }
 }
 
+/// The web client's optional narration is a separate, replaceable system section.
+/// Empty removes it; the caller preserves the base prompt for clients omitting it.
 pub fn with_persona_section(base: &str, section: &str) -> String {
     const START: &str = "\n\n<!-- lethetic-persona:start -->\n";
     const END: &str = "\n<!-- lethetic-persona:end -->";

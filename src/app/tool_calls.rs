@@ -20,6 +20,14 @@ impl App {
     /// True when `tool_call` may run without asking: a session "Always Allow", or
     /// `auto_approve` unless the call matches the safety deny-list.
     pub fn tool_call_auto_approved(&self, tool_call: &ToolCall) -> bool {
+        // These wait for a human/controller answer; approving them would run
+        // them with no answer (the model then proceeds as if confirmed).
+        if matches!(
+            tool_call.function.name.as_str(),
+            "ask_the_user" | "restate_task"
+        ) {
+            return false;
+        }
         if self.approval_matches_current_policy() {
             return true;
         }
