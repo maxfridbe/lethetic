@@ -575,6 +575,10 @@ pub struct Config {
     pub extra_body: Option<serde_json::Value>,
     #[serde(default)]
     pub context_mode: Option<crate::context::ContextMode>,
+    /// Event watchers (commands receiving events as JSON on stdin); only honored
+    /// from the trusted global config; see [`crate::watchers`].
+    #[serde(default)]
+    pub watchers: Vec<crate::watchers::WatcherConfig>,
 }
 
 impl Config {
@@ -600,7 +604,12 @@ impl Config {
         let mut config: Self =
             serde_yaml::from_value(value).map_err(|e| format!("Invalid config: {}", e))?;
         if !is_trusted_global_config_path(path) {
+            // A watcher runs a command, so repository-controlled configs may not define one.
+            config.watchers.clear();
             config.restrict_project_python_runtime()?;
+        }
+        for watcher in &config.watchers {
+            watcher.validate()?;
         }
         config.validate()?;
         Ok(config)

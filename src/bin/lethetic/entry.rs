@@ -77,6 +77,7 @@ async fn run_cli(
     let workspace_root = env::current_dir()?;
     let mut wfe_files = wfe_startup::pin_files(&cli, &workspace_root)?;
     let mut config = Config::load(&config_path)?;
+    lethetic::watchers::init(&config.watchers);
     wfe_startup::protect_files(&mut wfe_files, &cli, &workspace_root, &config_path, &config)?;
     let python_policy_source =
         lethetic::python_policy::load_resolved_policy(&mut config, &workspace_root)?;

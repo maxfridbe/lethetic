@@ -71,5 +71,6 @@ pub mod tools;
 pub mod transport;
 #[cfg(feature = "native")]
 pub mod ui;
+pub mod watchers;
 #[cfg(feature = "native")]
 pub mod wfe;

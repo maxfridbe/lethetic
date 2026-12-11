@@ -408,6 +408,7 @@ pub(crate) async fn handle_stream_event(
     context: &mut RuntimeContext<'_>,
     stream_event: StreamEvent,
 ) -> StreamControl {
+    lethetic::watchers::observe_stream(&stream_event, &context.config.model);
     match stream_event {
         StreamEvent::CompactionChunk(text) => {
             crate::compaction::append_chunk(context.app, &text);

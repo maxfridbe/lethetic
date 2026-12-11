@@ -163,6 +163,37 @@ Estimates are labelled **EST API-eq**. Structured `pricing` is scoped to exact m
 
 ---
 
+## Watchers
+
+A watcher streams lethetic's activity to an external command (for example to
+publish progress to a message bus). Watchers are configured in the trusted
+global `~/.config/lethetic/config.yml` only; a project `config.yml` cannot define
+them because a watcher runs a command.
+
+```yaml
+watchers:
+  - name: bus
+    events: [turn_start, turn_end, tool_call, tool_result, error]  # omit for all
+    command: ["~/.config/lethetic/watchers/bus.sh"]               # argv, no shell
+    timeout_secs: 10                                               # default 10
+```
+
+Each event is written as one JSON line to the command's stdin, for example
+`{"event":"tool_call","ts":1765000000,"data":{"name":"shell","args":"{\"command\":\"ls\"}"}}`.
+
+| Event | `data` |
+|---|---|
+| `turn_start` | `model` |
+| `turn_end` | `stop_reason`, `completion_tokens`, `tool_calls`, `secs`, `summary` (first ~200 chars of the reply) |
+| `tool_call` | `name`, `args` (truncated; keys containing token/secret/password/api_key are redacted) |
+| `tool_result` | `name`, `ok`, `bytes` (and a short `excerpt` on error only) |
+| `error` | `message` (truncated) |
+
+Delivery never blocks lethetic: each watcher has its own bounded queue and worker
+thread, events are dropped when the queue is full, a command running longer than
+`timeout_secs` is killed, and failures are ignored. Streaming tokens are not
+emitted individually. `approval_needed` is not implemented yet.
+
 ## Python-only Mode
 
 See [`docs/python-isolation.md`](python-isolation.md) for the complete isolation, notebook-audit, todo-module, lifecycle, and troubleshooting reference.
