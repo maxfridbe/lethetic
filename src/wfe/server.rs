@@ -14,7 +14,8 @@ use super::runtime::{
     WfeFrontendHandle,
 };
 use super::security::{
-    ControllerAuthenticationMode, MAX_TOKEN_FILE_BYTES, PreparedSecurity, SecurityProfile,
+    ControllerAuthenticationMode, ControllerProof, MAX_TOKEN_FILE_BYTES, PreparedSecurity,
+    ProofReplayCache, SecurityProfile,
     WfeTarget, validate_concrete_ip,
 };
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
@@ -459,6 +460,7 @@ struct ServerState {
     process_cookie: ProcessCookie,
     websocket_protocol: WebSocketProtocol,
     authentication_attempts: tokio::sync::Mutex<AuthAttemptLimiter>,
+    proof_replay: tokio::sync::Mutex<ProofReplayCache>,
     authentication_slots: Arc<Semaphore>,
     clients: Arc<Semaphore>,
     next_connection_ordinal: AtomicU64,
@@ -512,6 +514,7 @@ impl ServerState {
             process_cookie,
             websocket_protocol,
             authentication_attempts: tokio::sync::Mutex::new(AuthAttemptLimiter::default()),
+            proof_replay: tokio::sync::Mutex::new(ProofReplayCache::default()),
             authentication_slots: Arc::new(Semaphore::new(WFE_AUTH_CONCURRENCY)),
             clients: Arc::new(Semaphore::new(WFE_AUTHENTICATED_CLIENT_CAPACITY)),
             next_connection_ordinal: AtomicU64::new(1),
@@ -633,7 +636,18 @@ async fn not_found() -> Response {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AuthenticationRequest {
-    token: String,
+    #[serde(default)]
+    token: Option<String>,
+    #[serde(default)]
+    proof: Option<AuthenticationProof>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AuthenticationProof {
+    salt: String,
+    time: u64,
+    hmac: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -738,10 +752,36 @@ async fn authenticate_request(
                 Ok(request) => request,
                 Err(_) => return plain_response(StatusCode::BAD_REQUEST, "invalid request"),
             };
-            let token = Zeroizing::new(request.token);
-            if token.len() > MAX_TOKEN_FILE_BYTES
-                || !state.security.verify_controller_token(token.as_str())
-            {
+            let accepted = match (request.token, request.proof) {
+                (Some(token), None) => {
+                    let token = Zeroizing::new(token);
+                    token.len() <= MAX_TOKEN_FILE_BYTES
+                        && state.security.verify_controller_token(token.as_str())
+                }
+                (None, Some(proof)) => {
+                    let origin = headers
+                        .get(ORIGIN)
+                        .and_then(|value| value.to_str().ok())
+                        .unwrap_or_default();
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|elapsed| elapsed.as_secs())
+                        .unwrap_or(0);
+                    let mut replay = state.proof_replay.lock().await;
+                    state.security.verify_controller_proof(
+                        &ControllerProof {
+                            salt: &proof.salt,
+                            time: proof.time,
+                            hmac: &proof.hmac,
+                        },
+                        origin,
+                        now,
+                        &mut replay,
+                    )
+                }
+                _ => return plain_response(StatusCode::BAD_REQUEST, "invalid request"),
+            };
+            if !accepted {
                 return plain_response(StatusCode::UNAUTHORIZED, "authentication rejected");
             }
         }

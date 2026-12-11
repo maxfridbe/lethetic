@@ -54,10 +54,12 @@
     "src/reducer-fixtures.js",
     "src/safety.js",
     "src/skills-protocol.js",
+    "src/stored-token.js",
     "src/transport.js",
     "src/ui-scale.js"
   ],
   "static_assets": [
+    "favicon.svg",
     "files.css",
     "index.html",
     "styles.css"

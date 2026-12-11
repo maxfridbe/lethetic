@@ -492,6 +492,38 @@ impl PreparedSecurity {
         }
     }
 
+    /// Verifies a browser proof of knowledge of the controller token so the raw
+    /// token need not be sent again: `hmac = HMAC-SHA256(token, "salt.time.origin")`
+    /// (lowercase hex). The time must be within `PROOF_WINDOW_SECS` of `now_secs`
+    /// and a salt is accepted once per window.
+    pub fn verify_controller_proof(
+        &self,
+        proof: &ControllerProof<'_>,
+        origin: &str,
+        now_secs: u64,
+        replay: &mut ProofReplayCache,
+    ) -> bool {
+        let ControllerAuthentication::Token(secret) = &self.controller_authentication else {
+            return false;
+        };
+        if proof.salt.len() < 8
+            || proof.salt.len() > 128
+            || !proof.salt.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            || proof.time.abs_diff(now_secs) > PROOF_WINDOW_SECS
+        {
+            return false;
+        }
+        let message = format!("{}.{}.{}", proof.salt, proof.time, origin);
+        let expected = hex_encode(&hmac_sha256(secret.expose().as_bytes(), message.as_bytes()));
+        if proof.hmac.len() != expected.len()
+            || !bool::from(expected.as_bytes().ct_eq(proof.hmac.to_ascii_lowercase().as_bytes()))
+        {
+            return false;
+        }
+        // Only a valid proof consumes a salt, so garbage cannot fill the cache.
+        replay.admit(proof.salt, now_secs)
+    }
+
     /// Registers both explicit and generated controller credentials without
     /// exposing explicit file tokens through the host bootstrap accessor.
     pub(super) fn protect_file_credentials(
@@ -1086,6 +1118,54 @@ fn load_or_create_persisted_secret(path: &Path) -> Result<ControllerSecret, Stri
     })();
     let _ = persisted; // best effort: the token still works for this launch
     Ok(secret)
+}
+
+/// Accepted clock skew between browser and server for controller proofs.
+pub const PROOF_WINDOW_SECS: u64 = 60;
+const PROOF_CACHE_LIMIT: usize = 4096;
+
+/// A browser-computed controller proof (see [`PreparedSecurity::verify_controller_proof`]).
+pub struct ControllerProof<'a> {
+    pub salt: &'a str,
+    pub time: u64,
+    pub hmac: &'a str,
+}
+
+/// Remembers salts of accepted proofs for twice the time window to reject replays.
+#[derive(Default)]
+pub struct ProofReplayCache {
+    seen: std::collections::HashMap<String, u64>,
+}
+
+impl ProofReplayCache {
+    /// True when the salt is new (and records it).
+    pub fn admit(&mut self, salt: &str, now_secs: u64) -> bool {
+        let horizon = PROOF_WINDOW_SECS * 2;
+        self.seen.retain(|_, at| now_secs.saturating_sub(*at) <= horizon);
+        if self.seen.contains_key(salt) || self.seen.len() >= PROOF_CACHE_LIMIT {
+            return false;
+        }
+        self.seen.insert(salt.to_string(), now_secs);
+        true
+    }
+}
+
+/// HMAC-SHA256 (RFC 2104).
+pub fn hmac_sha256(key: &[u8], message: &[u8]) -> [u8; 32] {
+    let mut block = [0_u8; 64];
+    if key.len() > 64 {
+        block[..32].copy_from_slice(&Sha256::digest(key));
+    } else {
+        block[..key.len()].copy_from_slice(key);
+    }
+    let mut inner = Sha256::new();
+    inner.update(block.map(|b| b ^ 0x36));
+    inner.update(message);
+    let inner = inner.finalize();
+    let mut outer = Sha256::new();
+    outer.update(block.map(|b| b ^ 0x5c));
+    outer.update(inner);
+    outer.finalize().into()
 }
 
 fn generate_controller_secret() -> Result<ControllerSecret, String> {

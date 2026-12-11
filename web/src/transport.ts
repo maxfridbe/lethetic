@@ -1,3 +1,4 @@
+import { buildProofBody, clearStoredToken } from "./stored-token.js";
 import { WFE_MAX_COMMAND_MESSAGE_BYTES } from "./generated/contracts.js";
 import type {
   ICommandRequest,
@@ -211,7 +212,7 @@ export class BrowserTransport {
     }
     const attempt = await this.#requestAuthentication(
       "/auth",
-      JSON.stringify({ token }),
+      (await buildProofBody(token)) ?? JSON.stringify({ token }),
       "token",
     );
     if (attempt.cancelled || this.#pendingToken !== token) {
@@ -224,6 +225,8 @@ export class BrowserTransport {
           attempt.retryAfterMilliseconds ?? 0,
         );
       } else {
+        // Rejected (e.g. the key was rotated): forget the stored credential.
+        clearStoredToken();
         this.#pendingToken = null;
       }
       return;

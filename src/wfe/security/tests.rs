@@ -842,3 +842,63 @@ fn write_test_private_file(path: &Path, bytes: &[u8]) {
         .unwrap();
     file.sync_all().unwrap();
 }
+
+#[test]
+fn hmac_sha256_matches_rfc4231_vector() {
+    // RFC 4231 test case 2
+    let mac = hmac_sha256(b"Jefe", b"what do ya want for nothing?");
+    assert_eq!(
+        hex_encode(&mac),
+        "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+    );
+}
+
+#[test]
+fn controller_proof_is_verified_with_time_window_replay_and_key_checks() {
+    let directory = tempfile::tempdir().unwrap();
+    let state_root = directory.path().join("state");
+    let target = WfeTarget::parse("https://100.102.242.15:11223").unwrap();
+    let security = prepare_security_at(
+        &target,
+        SecurityFileOptions::default(),
+        Some(&state_root),
+        test_now(),
+    )
+    .unwrap();
+    let token = security.bootstrap_token_for_host().unwrap().to_string();
+    let origin = "https://100.102.242.15:11223";
+    let now = 1_800_000_000_u64;
+    let make = |key: &str, salt: &str, time: u64| {
+        hex_encode(&hmac_sha256(
+            key.as_bytes(),
+            format!("{salt}.{time}.{origin}").as_bytes(),
+        ))
+    };
+    let mut replay = ProofReplayCache::default();
+
+    // valid
+    let good = make(&token, "saltsalt1", now);
+    let proof = ControllerProof { salt: "saltsalt1", time: now, hmac: &good };
+    assert!(security.verify_controller_proof(&proof, origin, now, &mut replay));
+    // replayed salt within the window
+    assert!(!security.verify_controller_proof(&proof, origin, now + 5, &mut replay));
+    // stale time
+    let stale = make(&token, "saltsalt2", now - 120);
+    let proof = ControllerProof { salt: "saltsalt2", time: now - 120, hmac: &stale };
+    assert!(!security.verify_controller_proof(&proof, origin, now, &mut replay));
+    // wrong key
+    let wrong = make("not-the-token", "saltsalt3", now);
+    let proof = ControllerProof { salt: "saltsalt3", time: now, hmac: &wrong };
+    assert!(!security.verify_controller_proof(&proof, origin, now, &mut replay));
+    // wrong origin
+    let other = hex_encode(&hmac_sha256(
+        token.as_bytes(),
+        format!("saltsalt4.{now}.https://evil.example").as_bytes(),
+    ));
+    let proof = ControllerProof { salt: "saltsalt4", time: now, hmac: &other };
+    assert!(!security.verify_controller_proof(&proof, origin, now, &mut replay));
+    // a rejected proof did not consume its salt: the right proof still works
+    let good4 = make(&token, "saltsalt4", now);
+    let proof = ControllerProof { salt: "saltsalt4", time: now, hmac: &good4 };
+    assert!(security.verify_controller_proof(&proof, origin, now, &mut replay));
+}

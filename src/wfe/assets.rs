@@ -23,6 +23,8 @@ pub fn get(path: &str) -> Option<EmbeddedAsset> {
         "text/css; charset=utf-8"
     } else if path.ends_with(".js") {
         "text/javascript; charset=utf-8"
+    } else if path.ends_with(".svg") {
+        "image/svg+xml"
     } else if path.ends_with(".ttf") {
         "font/ttf"
     } else if path.ends_with(".txt") {
