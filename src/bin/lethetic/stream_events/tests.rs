@@ -407,6 +407,7 @@ async fn detach_failure_never_attempts_policy_persistence() {
 async fn rejected_parallel_batch_stays_terminal_when_done_arrives() {
     let mut config = Config {
         context_size: 100_000,
+        tool_calls: lethetic::tool_call_mode::ToolCallMode::Single,
         ..Default::default()
     };
     let mut app = App::new(&config);
