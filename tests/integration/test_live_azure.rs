@@ -45,6 +45,10 @@ fn azure_config() -> Result<Config, String> {
         thinking: azure.thinking,
         extra_body: azure.extra_body.clone(),
         context_mode: azure.context_mode,
+        watchers: Vec::new(),
+        compact_at_percent: None,
+        auto_approve: false,
+        auto_approve_deny: Vec::new(),
     })
 }
 

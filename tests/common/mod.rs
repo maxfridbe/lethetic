@@ -26,6 +26,10 @@ pub fn setup_mock_app() -> App {
         thinking: None,
         extra_body: None,
         context_mode: None,
+        watchers: Vec::new(),
+        compact_at_percent: None,
+        auto_approve: false,
+        auto_approve_deny: Vec::new(),
     };
     App::new(&config)
 }

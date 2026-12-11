@@ -104,6 +104,8 @@ pub async fn execute(
         .output
 }
 
+const EMPTY_OLD_CONTENT_ERROR: &str = "ERROR: old_content must not be empty. apply_patch only replaces existing text; to create a new file (or overwrite a whole file) use write_file, to insert, put a unique nearby line in old_content and repeat it in new_content.";
+
 pub(super) async fn execute_classified(
     file_path: &str,
     old_content: &str,
@@ -138,7 +140,7 @@ pub(super) async fn execute_classified(
         }
     }
     if cleaned_old.is_empty() {
-        return ToolExecution::error("ERROR: old_content must not be empty.", cwd);
+        return ToolExecution::error(EMPTY_OLD_CONTENT_ERROR, cwd);
     }
 
     let full_path = Path::new(cwd).join(file_path);
@@ -267,7 +269,7 @@ mod tests {
             .await;
 
             assert!(result.is_error);
-            assert_eq!(result.output, "ERROR: old_content must not be empty.");
+            assert_eq!(result.output, EMPTY_OLD_CONTENT_ERROR);
             assert_eq!(fs::read_to_string(&path).unwrap(), "ab\n");
             assert!(!directory.path().join(".tmp.patch").exists());
         }

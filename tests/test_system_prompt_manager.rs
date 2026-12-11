@@ -32,6 +32,10 @@ fn test_system_prompt_manager_lifecycle() {
         thinking: None,
         extra_body: None,
         context_mode: None,
+        watchers: Vec::new(),
+        compact_at_percent: None,
+        auto_approve: false,
+        auto_approve_deny: Vec::new(),
     };
     let resolved = SystemPromptManager::resolve_prompt(template, "/mock/cwd", &config);
 

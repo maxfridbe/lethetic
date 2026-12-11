@@ -146,6 +146,9 @@ mod tests {
             wfe_disable_authtoken: false,
             service: false,
             help: false,
+            version: false,
+            agentmode: None,
+            config_path: None,
         };
 
         let error = validate_headless_session_requirements(&config, &cli).unwrap_err();

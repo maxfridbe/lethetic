@@ -40,6 +40,10 @@ fn test_read_file_raw_context_update() {
         thinking: None,
         extra_body: None,
         context_mode: None,
+        watchers: Vec::new(),
+        compact_at_percent: None,
+        auto_approve: false,
+        auto_approve_deny: Vec::new(),
     };
     let mut app = App::new(&config);
     app.current_dir = cwd.to_string();
@@ -100,6 +104,10 @@ fn test_write_file_context_update() {
         thinking: None,
         extra_body: None,
         context_mode: None,
+        watchers: Vec::new(),
+        compact_at_percent: None,
+        auto_approve: false,
+        auto_approve_deny: Vec::new(),
     };
     let mut app = App::new(&config);
 
@@ -156,6 +164,10 @@ fn test_tool_call_json_formatting() {
         thinking: None,
         extra_body: None,
         context_mode: None,
+        watchers: Vec::new(),
+        compact_at_percent: None,
+        auto_approve: false,
+        auto_approve_deny: Vec::new(),
     };
     let mut app = App::new(&config);
 
