@@ -10,8 +10,11 @@ const CHARS_PER_TOKEN: usize = 4;
 const ACTIVE_FILE_TURNS: usize = 3;
 const LATEST_FILES_BUDGET_FRACTION: usize = 35; // 35% of max_tokens for all cached files
 
+/// Estimated tokens for `bytes` of text. 4 bytes/token undercounted code and
+/// tool output by ~7% against the server's real usage (33.3k est vs 35.7k), so
+/// the estimate assumes 3.7 bytes/token and trimming starts a little earlier.
 fn estimate_byte_len_tokens(bytes: usize) -> usize {
-    bytes / CHARS_PER_TOKEN + usize::from(!bytes.is_multiple_of(CHARS_PER_TOKEN))
+    (bytes * 10).div_ceil(37)
 }
 
 fn estimate_tokens(text: &str) -> usize {
