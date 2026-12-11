@@ -112,6 +112,8 @@ model_servers:
         effort: max
 ```
 
+`compact_at_percent: 80` (10-100, default 100) starts trimming/compacting history when it reaches that percent of the context window (applies to `context_size` and `context_limits` budgets).
+
 `context_size` remains the backward-compatible input/history budget for models without exact metadata. `context_limits` applies only to an exact listed model ID; discovered models that are not listed use the legacy fallback instead of inheriting Sol's limits. Lethetic re-trims the active conversation immediately when switching to a smaller input budget.
 
 `extra_body` may contain provider extension fields such as `output_config`, but it must be an object and cannot override host-owned request fields: `model`, `messages`, `system`, `max_tokens`, `max_completion_tokens`, `stream`, `stream_options`, `tools`, `tool_choice`, `parallel_tool_calls`, `functions`, `function_call`, `mcp_servers`, `n`, or `thinking`. Lethetic rejects these keys in both the active config and every model-server entry before provider I/O.

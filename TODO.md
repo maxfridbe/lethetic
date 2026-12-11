@@ -18,3 +18,7 @@
 | 10 | WFE controller token changes on every restart; --wfe-auth-token-file needs explicit tls cert+key too, so a stable token with generated cert is impossible | restart lethetic --wfe-remote-control | low |
 
 - **context trim fix** (TODO #7): `ContextManager::trim_context` now subtracts the system prompt from the usable budget and, when the active request alone is over budget, elides the oldest large tool outputs / tool-call string arguments (keeping the newest 6 messages). Why: a single long tool-using turn overflowed the 32K window and the request failed. Context tests (28) pass.
+
+- **apply_patch without `patch` binary** (TODO #11, showstopper on Fedora atomic): the tool already computes the exact new file content, so it now writes it in-process (temp file + rename, perms kept) instead of piping a diff to an external `patch`. Test added. Why: `patch` is absent on the host and qwen4 kept retrying.
+- **`compact_at_percent`** config key (10-100, default 100 = unchanged): history trimming/compaction starts at this percent of the context window. Documented in docs/native-reference.md. Configured to 80 on deepthought (context_size 524288).
+| 11 | apply_patch required external 'patch' binary (absent on Fedora atomic) | apply_patch on host without patch | SHOWSTOPPER, fixed |

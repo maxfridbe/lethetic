@@ -579,6 +579,10 @@ pub struct Config {
     /// from the trusted global config; see [`crate::watchers`].
     #[serde(default)]
     pub watchers: Vec<crate::watchers::WatcherConfig>,
+    /// Start trimming/compacting history once it reaches this percent (10-100,
+    /// default 100) of the context window.
+    #[serde(default)]
+    pub compact_at_percent: Option<u32>,
 }
 
 impl Config {
@@ -826,10 +830,15 @@ impl Config {
             .filter(|limits| limits.applies_to(&self.model))
     }
 
+    /// History budget: the context window scaled by `compact_at_percent`
+    /// (default 100), so trimming/compaction starts at that fraction of the window.
     pub fn input_token_budget(&self) -> usize {
-        self.active_context_limits()
+        let window = self
+            .active_context_limits()
             .map(|limits| limits.lethetic_input_budget_tokens)
-            .unwrap_or(self.context_size)
+            .unwrap_or(self.context_size);
+        let percent = self.compact_at_percent.unwrap_or(100).clamp(10, 100) as usize;
+        (window / 100 * percent + window % 100 * percent / 100).max(1)
     }
 
     pub fn request_output_tokens(&self) -> u32 {
