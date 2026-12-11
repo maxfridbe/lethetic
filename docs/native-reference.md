@@ -112,6 +112,8 @@ model_servers:
         effort: max
 ```
 
+`auto_approve: true` (default false; honored only in the trusted global config, never from a project config) approves every tool call without a prompt.
+
 `compact_at_percent: 80` (10-100, default 100) starts trimming/compacting history when it reaches that percent of the context window (applies to `context_size` and `context_limits` budgets).
 
 `context_size` remains the backward-compatible input/history budget for models without exact metadata. `context_limits` applies only to an exact listed model ID; discovered models that are not listed use the legacy fallback instead of inheriting Sol's limits. Lethetic re-trims the active conversation immediately when switching to a smaller input budget.

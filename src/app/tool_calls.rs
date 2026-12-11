@@ -12,6 +12,9 @@ pub enum ApprovalMode {
 
 impl App {
     pub fn approval_matches_current_policy(&self) -> bool {
+        if self.config.auto_approve {
+            return true;
+        }
         let fingerprint = self.config.python_policy_fingerprint();
         self.shell_approval_mode == ApprovalMode::Always
             && self.approval_policy_fingerprint.as_deref() == Some(fingerprint.as_str())

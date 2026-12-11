@@ -583,6 +583,10 @@ pub struct Config {
     /// default 100) of the context window.
     #[serde(default)]
     pub compact_at_percent: Option<u32>,
+    /// Approve every tool call without asking (trusted global config only;
+    /// a project config cannot enable it). Default false.
+    #[serde(default)]
+    pub auto_approve: bool,
 }
 
 impl Config {
@@ -610,6 +614,7 @@ impl Config {
         if !is_trusted_global_config_path(path) {
             // A watcher runs a command, so repository-controlled configs may not define one.
             config.watchers.clear();
+            config.auto_approve = false;
             config.restrict_project_python_runtime()?;
         }
         for watcher in &config.watchers {

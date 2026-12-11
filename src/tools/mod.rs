@@ -1096,6 +1096,7 @@ mod tests {
             context_mode: None,
             watchers: Vec::new(),
             compact_at_percent: None,
+            auto_approve: false,
         };
         let tools = get_all_tools(&config);
         let shell = tools
