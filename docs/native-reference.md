@@ -167,6 +167,15 @@ Estimates are labelled **EST API-eq**. Structured `pricing` is scoped to exact m
 
 ---
 
+## Image attachments
+
+Attach images to the next prompt (the model must have vision, e.g. nextcuda with its projector):
+
+- **TUI:** `/image <path>` attaches a file; **Ctrl+V** (or `/paste-image`) attaches the host clipboard image via `wl-paste --type image/png` or `xclip -selection clipboard -t image/png -o` (a terminal cannot deliver image bytes; without either tool a message says so). The status line shows `[image: WxH] attached`.
+- **Browser (WFE):** the composer has an **Attach** button, accepts a pasted image (Ctrl+V) and drag-and-drop, shows a removable thumbnail chip, and uploads via `POST /upload-image` (same origin + session cookie as the WebSocket; 10 MB cap; png/jpeg/webp/gif).
+
+Images are resized (long edge <= 1024), stored as PNG under `.lethetic/images/` and referenced in the message text by `[[lethetic-image:<path>|<w>x<h>]]` (not inline base64 in the transcript). Requests send them as OpenAI `image_url` data URIs. The context estimator counts `ceil(w/32)*ceil(h/32)` tokens per image, and when the history must shrink old images are replaced with `[image omitted]` before any message is dropped.
+
 ## Watchers
 
 A watcher streams lethetic's activity to an external command (for example to
