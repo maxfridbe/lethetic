@@ -78,6 +78,7 @@ fn strip_line_numbers(text: &str) -> String {
     }
 }
 
+#[cfg(test)]
 fn classify_patch_process_output(
     file_path: &str,
     success: bool,
@@ -175,59 +176,28 @@ pub(super) async fn execute_classified(
 
     let new_file_content = original_file_content.replace(&cleaned_old, &cleaned_new);
 
-    let patch = diffy::create_patch(&original_file_content, &new_file_content);
-    let patch_str = patch.to_string();
     if cancellation_token.is_cancelled() {
         return ToolExecution::error("[Operation Cancelled by User]", cwd);
     }
 
-    let patch_file = Path::new(cwd).join(".tmp.patch");
-    if let Err(error) = fs::write(&patch_file, &patch_str) {
+    // The new content is already computed exactly (unique-match replace), so write it
+    // in-process instead of piping a diff through an external `patch` binary, which
+    // is missing on minimal/atomic hosts.
+    let temp_path = full_path.with_extension("lethetic-tmp");
+    let write_result = fs::write(&temp_path, &new_file_content).and_then(|()| {
+        if let Ok(metadata) = fs::metadata(&full_path) {
+            let _ = fs::set_permissions(&temp_path, metadata.permissions());
+        }
+        fs::rename(&temp_path, &full_path)
+    });
+    if let Err(error) = write_result {
+        let _ = fs::remove_file(&temp_path);
         return ToolExecution::error(
-            format!("ERROR: Failed to write temp patch file: {error}"),
+            format!("ERROR: Failed to write {}: {error}", full_path.display()),
             cwd,
         );
     }
-
-    let args: [&std::ffi::OsStr; 4] = [
-        "-u".as_ref(),
-        file_path.as_ref(),
-        "-i".as_ref(),
-        patch_file.as_os_str(),
-    ];
-
-    let result = tokio::select! {
-        biased;
-        _ = cancellation_token.cancelled() => {
-            ToolExecution::error("[Operation Cancelled by User]", cwd)
-        }
-        output = crate::platform::command_output("patch", args, Some(cwd)) => {
-            match output {
-                Ok(out) => {
-                    let stdout = String::from_utf8_lossy(&out.stdout);
-                    let stderr = String::from_utf8_lossy(&out.stderr);
-                    match classify_patch_process_output(
-                        file_path,
-                        out.status.success(),
-                        &stdout,
-                        &stderr,
-                    ) {
-                        Ok(output) => ToolExecution::success(output, cwd),
-                        Err(error) => ToolExecution::error(error, cwd),
-                    }
-                }
-                Err(error) => ToolExecution::error(
-                    format!(
-                        "ERROR: Failed to run patch utility: {error}. Make sure 'patch' is installed on your system."
-                    ),
-                    cwd,
-                ),
-            }
-        }
-    };
-
-    let _ = fs::remove_file(patch_file);
-    result
+    ToolExecution::success(format!("Successfully patched {file_path}"), cwd)
 }
 
 #[cfg(test)]
@@ -261,6 +231,23 @@ mod tests {
             strip_line_numbers(input_without_numbers),
             input_without_numbers
         );
+    }
+
+    #[tokio::test]
+    async fn applies_replacement_without_external_patch_binary() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("fixture.txt");
+        fs::write(&path, "one\ntwo\nthree\n").unwrap();
+        let result = execute_classified(
+            "fixture.txt",
+            "two",
+            "TWO",
+            directory.path().to_str().unwrap(),
+            tokio_util::sync::CancellationToken::new(),
+        )
+        .await;
+        assert!(!result.is_error, "{}", result.output);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "one\nTWO\nthree\n");
     }
 
     #[tokio::test]
