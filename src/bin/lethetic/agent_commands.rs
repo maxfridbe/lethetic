@@ -19,9 +19,16 @@ pub(crate) fn snapshot(context: &RuntimeContext<'_>) -> Snapshot {
         pending_tool: pending.map(|call| call.function.name.clone()),
         question: app
             .is_asking_user
-            .then(|| pending.and_then(|c| c.function.arguments["question"].as_str()))
-            .flatten()
-            .map(str::to_string),
+            .then(|| {
+                pending.map(|c| {
+                    if c.function.name == "restate_task" {
+                        lethetic::tools::restate_task::format(&c.function.arguments)
+                    } else {
+                        c.function.arguments["question"].as_str().unwrap_or("").to_string()
+                    }
+                })
+            })
+            .flatten(),
         model: context.config.model.clone(),
     }
 }

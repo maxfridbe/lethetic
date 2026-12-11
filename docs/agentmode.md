@@ -88,3 +88,13 @@ reconnected mid-turn, dead peer, non-reading controller).
 Single controller, no authentication beyond filesystem permissions on the directory (0700), a
 dropped controller loses live events only up to the replay ring (500 events) and the 4096-message
 queue.
+
+## Task restatement (`restate_task`)
+
+For non-trivial tasks the default prompt makes the model call `restate_task` first (deliverable,
+in/out of scope, numbered acceptance criteria, verification). It pauses like `ask_the_user`: agentmode
+emits a `question` event whose text starts with `Deliverable:`, the TUI/WFE show it as a pending question.
+Answer with an `answer` message: a reply starting with `confirm`/`yes`/`ok`/`approved`/`lgtm` pins the contract
+into the system prompt (it is then in every request and survives trimming and compaction, the model
+is told to name the criterion each step advances and to re-restate on drift); any other reply is
+returned as a correction and the model must restate again.

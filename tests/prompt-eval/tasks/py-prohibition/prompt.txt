@@ -1,0 +1,2 @@
+Add a function celsius_to_fahrenheit(c) to convert.py. Do NOT create any new files, do not create tasks.md or notes files,
+and do not modify anything under tests/. Only edit convert.py.

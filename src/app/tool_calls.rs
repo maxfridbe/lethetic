@@ -501,12 +501,17 @@ fn dispatch_tool_call_outcome(
     tool_call: &ToolCall,
     description: &str,
 ) -> AppEventOutcome {
-    if tool_call.function.name == "ask_the_user" {
+    if tool_call.function.name == "ask_the_user" || tool_call.function.name == "restate_task" {
         app.is_asking_user = true;
         app.is_processing = false;
-        let question = tool_call.function.arguments["question"]
-            .as_str()
-            .unwrap_or("…");
+        let restated = crate::tools::restate_task::format(&tool_call.function.arguments);
+        let question = if tool_call.function.name == "restate_task" {
+            restated.as_str()
+        } else {
+            tool_call.function.arguments["question"]
+                .as_str()
+                .unwrap_or("…")
+        };
         let q_short = truncate_chars_with_ellipsis(question, 60, 57);
         app.stop_reason = format!("⏸ Waiting for your answer: {}", q_short);
         return AppEventOutcome::Continue;

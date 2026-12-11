@@ -9,6 +9,7 @@ pub struct ModelToolContext<'a> {
 
 pub mod apply_patch;
 pub mod ask_the_user;
+pub mod restate_task;
 pub mod background_task;
 pub mod calculate;
 pub mod dotnet;
@@ -215,6 +216,7 @@ fn general_tools(config: &crate::config::Config) -> Vec<Tool> {
         web_search::get_definition(),
         calculate::get_definition(),
         ask_the_user::get_definition(),
+        restate_task::get_definition(),
         apply_patch::get_definition(),
         get_pdf_text::get_definition(),
         summarize_content::get_definition(),
@@ -333,7 +335,7 @@ pub fn get_tools_for_surface(config: &crate::config::Config, surface: ToolSurfac
                 tools.retain(|tool| {
                     !matches!(
                         tool.function.name.as_str(),
-                        "task" | "ask_the_user" | "background_task"
+                        "task" | "ask_the_user" | "restate_task" | "background_task"
                     )
                 });
             }
@@ -436,6 +438,7 @@ pub fn get_ui_description(func_name: &str, arguments: &serde_json::Value) -> Str
         "read_page" => read_page::get_ui_description(arguments),
         "calculate" => calculate::get_ui_description(arguments),
         "ask_the_user" => ask_the_user::get_ui_description(arguments),
+        "restate_task" => restate_task::get_ui_description(arguments),
         "apply_patch" => apply_patch::get_ui_description(arguments),
         "process_image" => process_image::get_ui_description(arguments),
         "process_pdf_image" => process_pdf_image::get_ui_description(arguments),
@@ -766,6 +769,7 @@ fn execute_dispatch<'a>(
                 let question = arguments["question"].as_str().unwrap_or("");
                 (question.to_string(), cwd.to_string())
             }
+            "restate_task" => (restate_task::format(arguments), cwd.to_string()),
             "apply_patch" => {
                 let file_path = arguments["file_path"].as_str().unwrap_or("");
                 let old_content = arguments["old_content"].as_str().unwrap_or("");

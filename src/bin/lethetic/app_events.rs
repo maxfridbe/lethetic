@@ -862,6 +862,32 @@ pub(crate) async fn handle_app_event_outcome(
             if app.is_asking_user {
                 app.is_asking_user = false;
                 app.add_segment(prompt.clone(), BlockType::User);
+                // A task restatement: a confirmation pins the contract in the
+                // system prompt; anything else is a correction to redo it.
+                let mut prompt = prompt;
+                if let Some(call) = app.pending_tool_call.as_ref()
+                    && call.function.name == "restate_task"
+                {
+                    if lethetic::tools::restate_task::is_confirmation(&prompt) {
+                        let contract = format!(
+                            "# CONFIRMED TASK CONTRACT (pinned; re-read it at every step)\n{}\nAt each step boundary say which acceptance criterion the step advances; if work drifts outside this contract, stop and call restate_task again.",
+                            lethetic::tools::restate_task::format(&call.function.arguments)
+                        );
+                        app.system_prompt = lethetic::system_prompt::with_contract_section(
+                            &app.system_prompt,
+                            &contract,
+                        );
+                        let resolved = lethetic::system_prompt::SystemPromptManager::resolve_prompt(
+                            &app.system_prompt,
+                            &app.current_dir,
+                            config,
+                        );
+                        app.context_manager.update_system_prompt(resolved);
+                        prompt = format!("CONFIRMED. The contract is pinned in your system prompt. Proceed. Controller note: {prompt}");
+                    } else {
+                        prompt = format!("NOT CONFIRMED. Correction from the controller: {prompt}\nRevise and call restate_task again; do no other work yet.");
+                    }
+                }
 
                 if !persist_before_side_effect(
                     app,

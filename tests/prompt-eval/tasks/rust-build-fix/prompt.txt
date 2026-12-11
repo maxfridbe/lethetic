@@ -1,0 +1,4 @@
+The Rust crate in this directory does not compile and its tests fail. Make `cargo test` pass.
+The host has no Rust toolchain; run it with:
+podman run --rm -v "$PWD":/w:Z -w /w localhost/lethetic-build cargo test
+Fix the code (not the tests).

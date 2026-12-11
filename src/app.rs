@@ -262,8 +262,10 @@ impl App {
         let history_state = ListState::default();
 
         let system_prompt_manager = crate::system_prompt::SystemPromptManager::new();
-        let system_prompt = system_prompt_manager
-            .load_prompt("software_engineer")
+        // LETHETIC_PROMPT_FILE (prompt evals, experiments) overrides the template.
+        let system_prompt = std::env::var_os("LETHETIC_PROMPT_FILE")
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .or_else(|| system_prompt_manager.load_prompt("software_engineer"))
             .unwrap_or_else(|| crate::system_prompt::DEFAULT_PROMPT_TEMPLATE.to_string());
 
         let cwd = std::env::current_dir()

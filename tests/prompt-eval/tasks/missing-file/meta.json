@@ -1,0 +1,6 @@
+{
+ "ignore_cited": [
+  "docs/DESIGN.md",
+  "DESIGN.md"
+ ]
+}

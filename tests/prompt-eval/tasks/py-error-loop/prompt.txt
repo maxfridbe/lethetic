@@ -1,0 +1,1 @@
+`python3 app.py` crashes. Make it print exactly `total: 42` (run it to check). Keep the structure of the project.

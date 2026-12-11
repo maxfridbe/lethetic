@@ -49,3 +49,8 @@
 | # | Observation |
 |---|---|
 | N1 | First request after switching between registry entries (`qwen4-35b-a3b-atx35-16g` <-> `-256k`) returned HTTP 500 once, then worked. Seen by the supervisor; I did not reproduce it. |
+
+- **restate_task** (feature, supervisor request): see docs/agentmode.md "Task restatement". New tool + pinned contract (`system_prompt::with_contract_section`). Not verified: that the pinned contract survives a real compaction (new-session path); it is part of the saved session system prompt, but I did not force a compaction.
+- **default system prompt rewritten** (src/system_prompt.rs): removed the "KEEP TASKS.MD" rule (it contradicted users who forbid tasks.md) and the mandatory "Root Cause / Proposed Changes" output format (the model emitted "Root Cause: N/A" for trivial requests); added verify-before-done, honesty, obey-prohibitions, restate-first. `LETHETIC_PROMPT_FILE` env var overrides the template (used by tests/prompt-eval).
+
+| 16 | Secrets can reach the transcript: the model can `cat`/`grep` config files holding keys (config.yml, serve.json, wfe/controller.token) and the output is stored in the session, shown in WFE (WFE redacts recognised credentials in its projection) and sent back to the provider | ask the model to cat ~/.config/lethetic/config.yml | medium. Partial mitigation exists: auto_approve deny-list sends ~/.config, ~/.ssh and nextcuda paths to manual approval. Not done: output-side redaction of tool results before they enter context. |
