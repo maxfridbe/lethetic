@@ -618,7 +618,8 @@ fn prepare_security_at_with_authentication(
     };
     let controller_authentication = match authentication_selection {
         AuthenticationSelection::GenerateToken => {
-            ControllerAuthentication::Token(generate_controller_secret()?)
+            let path = persisted_token_path(state_root_override);
+            ControllerAuthentication::Token(load_or_create_persisted_secret(&path)?)
         }
         AuthenticationSelection::ExplicitToken(path) => {
             let bytes = read_explicit_private_file(&path, MAX_TOKEN_FILE_BYTES, "token")?;
@@ -1023,6 +1024,68 @@ fn parse_controller_secret(bytes: &[u8]) -> Result<ControllerSecret, String> {
     }
 
     Ok(ControllerSecret::new(value.to_string()))
+}
+
+static ROTATE_TOKEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static TOKEN_REUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Make the next generated-profile launch replace the persisted controller token
+/// (`--rc-new-key`).
+pub fn request_token_rotation() {
+    ROTATE_TOKEN.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// True when the controller token of this launch was read back from the persisted
+/// token file (same link as last launch).
+pub fn token_reused() -> bool {
+    TOKEN_REUSED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Location of the persisted generated-profile controller token:
+/// `~/.config/lethetic/wfe/controller.token` (or `<override>/controller.token`).
+pub fn persisted_token_path(state_root_override: Option<&Path>) -> PathBuf {
+    match state_root_override {
+        Some(root) => root.join("controller.token"),
+        None => dirs::config_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("lethetic")
+            .join("wfe")
+            .join("controller.token"),
+    }
+}
+
+/// Reuse the persisted token (0600, validated like an explicit token file) or create
+/// and persist a new one. A persistence failure falls back to an ephemeral token.
+fn load_or_create_persisted_secret(path: &Path) -> Result<ControllerSecret, String> {
+    use std::io::Write as _;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+
+    let rotate = ROTATE_TOKEN.swap(false, std::sync::atomic::Ordering::SeqCst);
+    if !rotate && path.exists() {
+        let bytes = read_explicit_private_file(path, MAX_TOKEN_FILE_BYTES, "persisted token")?;
+        let secret = parse_controller_secret(&bytes)?;
+        TOKEN_REUSED.store(true, std::sync::atomic::Ordering::SeqCst);
+        return Ok(secret);
+    }
+    let secret = generate_controller_secret()?;
+    let persisted = (|| -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent)?;
+        }
+        let _ = std::fs::remove_file(path);
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)?;
+        file.write_all(secret.expose().as_bytes())?;
+        file.write_all(b"\n")
+    })();
+    let _ = persisted; // best effort: the token still works for this launch
+    Ok(secret)
 }
 
 fn generate_controller_secret() -> Result<ControllerSecret, String> {

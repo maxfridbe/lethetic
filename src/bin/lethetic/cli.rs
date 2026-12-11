@@ -211,6 +211,9 @@ impl Cli {
                         .ok_or_else(|| "--rc-token-file requires a file path".to_string())?;
                     cli.wfe_auth_token_file = Some(PathBuf::from(value));
                 }
+                "--rc-new-key" | "--wfe-new-key" => {
+                    lethetic::wfe::security::request_token_rotation();
+                }
                 "--rc-open" | "--wfe-disable-authtoken" => {
                     if cli.wfe_disable_authtoken {
                         return Err("--rc-open may be supplied only once".to_string());

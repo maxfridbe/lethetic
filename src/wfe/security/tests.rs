@@ -289,7 +289,7 @@ fn generated_identity_is_private_exact_ip_reused_and_token_is_process_local() {
     )
     .unwrap();
     assert_eq!(first.fingerprint(), second.fingerprint());
-    assert_ne!(first_token, second.bootstrap_token_for_host().unwrap());
+    assert_eq!(first_token, second.bootstrap_token_for_host().unwrap());
 
     let manifest: GeneratedIpManifest =
         serde_json::from_slice(&fs::read(identity_root.join(GENERATED_MANIFEST_FILE)).unwrap())

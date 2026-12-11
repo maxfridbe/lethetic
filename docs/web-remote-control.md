@@ -142,6 +142,10 @@ Generated certificates are self-signed. On first use, the browser may require an
 
 The listeners are HTTPS/WSS only. There is no plaintext listener, redirect port, wildcard bind, HTTP fallback, reverse-proxy trust, or automatic network fallback.
 
+## Persistent controller token
+
+With generated TLS and token authentication (no `--wfe-auth-token-file`, no `--wfe-disable-authtoken`), Lethetic persists the controller token in `~/.config/lethetic/wfe/controller.token` (directory 0700, file 0600, validated like an explicit token file on every read). The first launch creates it; later launches reuse it, so the `#token=` URL stays the same, and startup prints `Controller token: same as last launch`. The generated certificate is already reused per exact IP identity. Pass `--rc-new-key` (alias `--wfe-new-key`) to replace the token on purpose. If the persisted file is unreadable, group/world-accessible or malformed, startup fails instead of silently issuing a new token. Explicit `--wfe-auth-token-file`/`--wfe-tls-cert`/`--wfe-tls-key` always win. The file lives under the protected Lethetic config directory and its value is registered as a secret, so the Files pane never serves it.
+
 ## Optional explicit profile
 
 Supplying certificate and key files overrides generated TLS for operators who already manage their own exact-target identity. Pair them with either a controller token file (default security model):
