@@ -188,6 +188,8 @@ pub(crate) async fn run_actor(
     let mut last_times_check = std::time::Instant::now();
     let mut last_times_save = std::time::Instant::now();
     let mut shutdown_announced = false;
+    #[cfg(unix)]
+    let mut agent_rx = lethetic::agentmode::take_receiver();
     let mut shutdown_diagnostic_recorded = false;
     let background = spawn_background_tasks(&context);
 
@@ -206,6 +208,10 @@ pub(crate) async fn run_actor(
     }
 
     loop {
+        #[cfg(unix)]
+        if lethetic::agentmode::active() {
+            lethetic::agentmode::observe_state(&crate::agent_commands::snapshot(&context));
+        }
         if let Some(request) = context.remote_control_request.take() {
             wfe_dirty = true;
             handle_remote_control_request(
@@ -424,6 +430,27 @@ pub(crate) async fn run_actor(
                         );
                     }
                 }
+            }
+
+            command = async {
+                #[cfg(unix)]
+                match agent_rx.as_mut() {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending().await,
+                }
+                #[cfg(not(unix))]
+                std::future::pending::<Option<()>>().await
+            } => {
+                #[cfg(unix)]
+                match command {
+                    Some(command) => {
+                        crate::agent_commands::process_agent_command(command, &mut context).await;
+                        wfe_dirty = true;
+                    }
+                    None => agent_rx = None,
+                }
+                #[cfg(not(unix))]
+                let _ = command;
             }
 
             event = receive_wfe_event(&mut wfe_runtime) => {

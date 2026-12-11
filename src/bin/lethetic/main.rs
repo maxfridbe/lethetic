@@ -1,3 +1,5 @@
+#[cfg(unix)]
+mod agent_commands;
 mod app_events;
 mod cli;
 mod compaction;

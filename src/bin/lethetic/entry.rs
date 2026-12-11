@@ -35,6 +35,10 @@ pub(crate) async fn run() -> Result<(), Box<dyn Error>> {
         Cli::print_help();
         return Ok(());
     }
+    if cli.version {
+        println!("lethetic {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
 
     let signals = if cli.command.is_none() {
         Some(SignalListener::new()?)
@@ -69,7 +73,9 @@ async fn run_cli(
     });
     let mut startup_console = cli.service.then(ServiceConsole::stdout);
 
-    let config_path = if Path::new("config.yml").exists() {
+    let config_path = if let Some(explicit) = cli.config_path.clone() {
+        explicit
+    } else if Path::new("config.yml").exists() {
         PathBuf::from("config.yml")
     } else {
         lethetic::platform::lethetic_config_dir().join("config.yml")
@@ -78,6 +84,11 @@ async fn run_cli(
     let mut wfe_files = wfe_startup::pin_files(&cli, &workspace_root)?;
     let mut config = Config::load(&config_path)?;
     lethetic::watchers::init(&config.watchers);
+    if let Some(dir) = cli.agentmode.as_ref().filter(|_| interactive) {
+        let path = lethetic::agentmode::start(dir, env!("CARGO_PKG_VERSION"))
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        eprintln!("agentmode pipes: {}/in and {}/out", path.display(), path.display());
+    }
     wfe_startup::protect_files(&mut wfe_files, &cli, &workspace_root, &config_path, &config)?;
     let python_policy_source =
         lethetic::python_policy::load_resolved_policy(&mut config, &workspace_root)?;

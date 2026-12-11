@@ -76,5 +76,7 @@ pub mod transport;
 #[cfg(feature = "native")]
 pub mod ui;
 pub mod watchers;
+#[cfg(all(unix, feature = "native"))]
+pub mod agentmode;
 #[cfg(feature = "native")]
 pub mod wfe;

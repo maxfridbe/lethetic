@@ -996,7 +996,13 @@ fn is_trusted_global_config_path(path: &Path) -> bool {
     // Compare the location as supplied rather than canonicalizing it: a
     // repository symlink to the global file is still a project-scoped source,
     // and its sibling config.local.yml remains untrusted.
-    supplied == global
+    // Profiles (config-256k.yml, ...) beside the global file are the user's own.
+    let is_profile = supplied.parent() == global.parent()
+        && supplied
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("config") && n.ends_with(".yml"));
+    supplied == global || is_profile
 }
 
 /// Overlay `overlay` onto `base`: mappings merge recursively, the top-level

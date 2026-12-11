@@ -274,7 +274,7 @@ pub fn turn_end(stop_reason: Option<&str>, completion_tokens: Option<u32>) {
 }
 
 /// Drop `<think>...</think>` reasoning (also an unterminated trailing one) from streamed text.
-fn without_thinking(text: &str) -> String {
+pub fn without_thinking(text: &str) -> String {
     let mut out = String::new();
     let mut rest = text;
     while let Some(start) = rest.find("<think>") {
