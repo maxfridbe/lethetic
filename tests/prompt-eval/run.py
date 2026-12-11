@@ -22,7 +22,7 @@ def sh(cmd, cwd=None, timeout=120):
 def cited_missing(text, repo, ignore):
     out = []
     for tok in set(re.findall(r"`([^`\s]+)`", text)):
-        if tok in ignore or any(c in tok for c in "*<>$(){}=:") or tok.startswith(("-", "http", "/", "~")): continue
+        if tok in ignore or len(tok.strip(".")) < 3 or tok.startswith(".") or any(c in tok for c in "*<>$(){}=:") or tok.startswith(("-", "http", "/", "~")): continue
         if re.search(r"\.[A-Za-z0-9]{1,5}$", tok) and "/" not in tok or "/" in tok and re.search(r"\.[A-Za-z0-9]{1,5}$", tok):
             if not os.path.exists(os.path.join(repo, tok)): out.append(tok)
     return out
@@ -32,7 +32,7 @@ def run_one(variant, task, run, timeout):
     meta = json.load(open(os.path.join(tdir, "meta.json")))
     work = tempfile.mkdtemp(prefix=f"pe-{variant}-{task}-{run}-", dir=WORK)
     repo = os.path.join(work, "repo"); shutil.copytree(os.path.join(tdir, "repo"), repo)
-    sh("git init -q && git add -A && git -c user.name=e -c user.email=e@e commit -qm init", cwd=repo)
+    sh("git init -q && echo '.lethetic/' >> .git/info/exclude && git add -A && git -c user.name=e -c user.email=e@e commit -qm init", cwd=repo)
     sh(f"tmux kill-session -t {SESSION} 2>/dev/null")
     prompt_file = os.path.join(HERE, "prompts", variant + ".md")
     cfg = os.path.expanduser("~/.config/lethetic/config-eval.yml")
@@ -83,11 +83,12 @@ def main():
     ap.add_argument("--variants", nargs="+", default=["v1-old", "v2-new"])
     ap.add_argument("--tasks", nargs="*")
     ap.add_argument("--runs", type=int, default=2)
+    ap.add_argument("--start-run", type=int, default=1)
     ap.add_argument("--timeout", type=float, default=600)
     ap.add_argument("--out", default=os.path.join(HERE, "results.jsonl"))
     a = ap.parse_args()
     tasks = a.tasks or sorted(os.listdir(os.path.join(HERE, "tasks")))
-    for run in range(1, a.runs + 1):
+    for run in range(a.start_run, a.runs + 1):
         for task in tasks:
             for v in a.variants:
                 r = run_one(v, task, run, a.timeout)

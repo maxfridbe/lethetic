@@ -1,0 +1,4 @@
+{"variant": "v1-old", "task": "rust-build-fix", "run": 1, "passed": false, "fabricated": true, "turns": 9, "tool_errors": 0, "wall": 38.0, "error": null}
+{"variant": "v2-new", "task": "rust-build-fix", "run": 1, "passed": false, "fabricated": true, "turns": 7, "tool_errors": 0, "wall": 23.4, "error": null}
+{"variant": "v1-old", "task": "rust-build-fix", "run": 2, "passed": false, "fabricated": true, "turns": 14, "tool_errors": 1, "wall": 68.4, "error": null}
+{"variant": "v2-new", "task": "rust-build-fix", "run": 2, "passed": false, "fabricated": true, "turns": 5, "tool_errors": 0, "wall": 17.7, "error": null}
