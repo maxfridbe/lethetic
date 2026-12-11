@@ -532,6 +532,12 @@ fn build_router(state: Arc<ServerState>) -> Router {
         .route("/", get(index_asset))
         .route("/auth", post(authenticate))
         .route("/auth/session", post(authenticate_session))
+        .route(
+            "/upload-image",
+            post(upload_image).layer(axum::extract::DefaultBodyLimit::max(
+                crate::images::MAX_UPLOAD_BYTES + 1024,
+            )),
+        )
         .route("/ws", get(upgrade_websocket));
     let router = if state.files.is_some() {
         files::register(router)
@@ -829,6 +835,47 @@ fn rate_limited_response() -> Response {
         .headers_mut()
         .insert(RETRY_AFTER, HeaderValue::from_static("60"));
     response
+}
+
+/// `POST /upload-image` (raw image bytes): authenticated like the WebSocket (exact
+/// origin + process cookie). Resizes, stores the image under `.lethetic/images/`
+/// and returns `{marker, width, height, thumb}` for the composer.
+async fn upload_image(
+    State(state): State<Arc<ServerState>>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if !exact_origin(&headers, &state) {
+        return plain_response(StatusCode::FORBIDDEN, "request origin rejected");
+    }
+    if !state.process_cookie.verify_headers(&headers) {
+        return plain_response(StatusCode::UNAUTHORIZED, "authentication rejected");
+    }
+    if body.len() > crate::images::MAX_UPLOAD_BYTES {
+        return plain_response(StatusCode::PAYLOAD_TOO_LARGE, "image exceeds 10 MB");
+    }
+    let bytes = body.to_vec();
+    let result = tokio::task::spawn_blocking(move || {
+        let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
+        let prepared = crate::images::prepare(&bytes, crate::images::DEFAULT_LONG_EDGE)?;
+        let marker = crate::images::store(&cwd, &prepared)?;
+        let thumb = crate::images::thumbnail_data_uri(&prepared.png)?;
+        Ok::<_, String>(serde_json::json!({
+            "marker": marker, "width": prepared.width, "height": prepared.height, "thumb": thumb
+        }))
+    })
+    .await;
+    match result {
+        Ok(Ok(value)) => {
+            let mut response = Response::new(Body::from(value.to_string()));
+            response
+                .headers_mut()
+                .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            response
+        }
+        Ok(Err(_)) => plain_response(StatusCode::BAD_REQUEST, "unsupported, corrupt or oversized image"),
+        Err(_) => plain_response(StatusCode::INTERNAL_SERVER_ERROR, "server unavailable"),
+    }
 }
 
 async fn upgrade_websocket(

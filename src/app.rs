@@ -101,6 +101,8 @@ pub struct App {
     pub(crate) session_times_tick: Option<std::time::Instant>,
     pub shell_approval_mode: ApprovalMode,
     pub show_approval_prompt: bool,
+    /// Images attached to the next prompt: (marker, width, height).
+    pub pending_images: Vec<(String, u32, u32)>,
     pub python_approval_show_original: bool,
     pub python_approval_scroll: u16,
     pub spinner_index: usize,
@@ -358,6 +360,7 @@ impl App {
             session_times_tick: None,
             shell_approval_mode: ApprovalMode::None,
             show_approval_prompt: false,
+            pending_images: Vec::new(),
             python_approval_show_original: false,
             python_approval_scroll: 0,
             spinner_index: 0,

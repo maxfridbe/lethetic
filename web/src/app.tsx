@@ -153,6 +153,7 @@ export class SpaApplication implements BrowserTransportEvents {
     retryInMilliseconds: null,
   };
   #draft = "";
+  #attachments: { marker: string; width: number; height: number; thumb: string }[] = [];
   #draftVersion = 0;
   #historyRecall: PendingHistoryRecall | null = null;
   #filesEnabled = false;
@@ -516,7 +517,7 @@ export class SpaApplication implements BrowserTransportEvents {
         if (
           request.type === "send_prompt" &&
           this.#promptRequestVersions.get(responseId) === this.#draftVersion &&
-          this.#draft.trim() === request.prompt
+          this.#draft.trim() === request.prompt.slice(request.prompt.lastIndexOf("]]\n") + (request.prompt.includes("]]\n") ? 3 : 0))
         ) {
           this.#draft = "";
           this.#draftVersion += 1;
@@ -948,14 +949,50 @@ export class SpaApplication implements BrowserTransportEvents {
     });
   }
 
+  async #addImages(files: readonly File[]): Promise<void> {
+    for (const file of files) {
+      if (!/^image\/(png|jpeg|webp|gif)$/.test(file.type)) {
+        this.#showToast("Only png, jpeg, webp and gif images can be attached.");
+        continue;
+      }
+      if (file.size > 10 * 1024 * 1024) {
+        this.#showToast("Image exceeds the 10 MB limit.");
+        continue;
+      }
+      try {
+        const response = await globalThis.fetch("/upload-image", {
+          method: "POST",
+          credentials: "same-origin",
+          cache: "no-store",
+          headers: { "Content-Type": file.type },
+          body: file,
+        });
+        if (!response.ok) {
+          this.#showToast(`Image rejected: ${(await response.text()).slice(0, 120)}`);
+          continue;
+        }
+        const info = (await response.json()) as {
+          marker: string; width: number; height: number; thumb: string;
+        };
+        this.#attachments.push(info);
+        this.#render();
+      } catch {
+        this.#showToast("Image upload failed.");
+      }
+    }
+  }
+
   #submitPrompt(): void {
     if (this.#dictation.active) return;
     const snapshot = this.#remote.view;
-    const prompt = this.#draft.trim();
+    const typed = this.#draft.trim();
+    const prompt = this.#attachments.length === 0
+      ? typed
+      : `${this.#attachments.map((a) => a.marker).join("\n")}\n${typed}`;
     if (
       snapshot === null ||
       !snapshot.activity.fully_idle ||
-      prompt.length === 0
+      typed.length === 0
     ) {
       return;
     }
@@ -972,6 +1009,7 @@ export class SpaApplication implements BrowserTransportEvents {
     });
     if (request !== null) {
       this.#promptRequestVersions.set(request.id, this.#draftVersion);
+      this.#attachments = [];
       this.#personas.emit("when_user_submits_prompt");
       this.#personas.afterRender();
     }
@@ -1269,6 +1307,7 @@ export class SpaApplication implements BrowserTransportEvents {
         debuggerWide: this.#debuggerWide,
         debuggerDrawerDismissed: this.#narrowDebuggerDismissed,
         draft: this.#draft,
+        attachments: this.#attachments,
         dictation: this.#dictation,
         chatStart: this.#chatStart,
         chatWindow: this.#chatWindow,
@@ -1310,6 +1349,11 @@ export class SpaApplication implements BrowserTransportEvents {
           this.#render();
         },
         submitPrompt: () => this.#submitPrompt(),
+        addImages: (files) => { void this.#addImages(files); },
+        removeImage: (index) => {
+          this.#attachments.splice(index, 1);
+          this.#render();
+        },
         stop: () => this.#sendStop(),
         setPythonOriginal: (key, original) => {
           if (original) {

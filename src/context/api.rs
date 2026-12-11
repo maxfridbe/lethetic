@@ -360,7 +360,7 @@ fn project_messages(ctx: &ContextManager) -> Projection {
                     history_system.push(message.content.clone());
                 }
             }
-            "user" => conversation.push(Message::user(message.content.clone())),
+            "user" => conversation.push(user_message(&message.content, &ctx.cwd)),
             "assistant"
                 if message.tool_calls.as_deref().unwrap_or_default().is_empty()
                     && ctx.strip_thinking(&message.content).trim().is_empty() =>
@@ -702,4 +702,21 @@ fn estimate_api_message(message: &Message) -> usize {
         portable_bytes
     };
     estimate_byte_len_tokens(selected_bytes)
+}
+
+/// A user message; image markers become `image_url` content parts.
+fn user_message(content: &str, cwd: &str) -> Message {
+    #[cfg(feature = "native")]
+    {
+        if content.contains("[[lethetic-image:") {
+            let (text, images) = crate::images::split_for_request(content, std::path::Path::new(cwd));
+            if !images.is_empty() {
+                return Message::user_with_pngs(text, &images);
+            }
+            return Message::user(text);
+        }
+    }
+    #[cfg(not(feature = "native"))]
+    let _ = cwd;
+    Message::user(content.to_string())
 }

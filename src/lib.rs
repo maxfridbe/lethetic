@@ -26,6 +26,8 @@ pub mod headless;
 #[cfg(feature = "native")]
 pub mod headless_session;
 pub mod icons;
+#[cfg(feature = "native")]
+pub mod images;
 pub mod llm_tokens;
 pub mod loop_detector;
 #[cfg(feature = "native")]

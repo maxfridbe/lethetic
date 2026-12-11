@@ -401,9 +401,34 @@ function renderComposer(context: ChatViewContext): VNode {
           event.preventDefault();
           context.actions.submitPrompt();
         },
+        dragover: (event: DragEvent) => {
+          if (event.dataTransfer?.types.includes("Files") === true) event.preventDefault();
+        },
+        drop: (event: DragEvent) => {
+          const files = Array.from(event.dataTransfer?.files ?? []);
+          if (files.length > 0) {
+            event.preventDefault();
+            context.actions.addImages(files);
+          }
+        },
       }}
     >
       {context.state.personaAvatar ?? null}
+      {context.state.attachments.length > 0 ? (
+        <div attrs={{ class: "composer-attachments", "aria-label": "Attached images" }}>
+          {context.state.attachments.map((attachment, index) => (
+            <span attrs={{ class: "attachment-chip", title: `${attachment.width}x${attachment.height}` }}>
+              <img attrs={{ src: attachment.thumb, alt: `image ${attachment.width}x${attachment.height}`, width: "48", height: "48" }} />
+              <button
+                attrs={{ type: "button", class: "attachment-remove", "aria-label": "Remove image" }}
+                on={{ click: () => context.actions.removeImage(index) }}
+              >
+                x
+              </button>
+            </span>
+          ))}
+        </div>
+      ) : null}
       <label attrs={{ for: "composer-input", class: "sr-only" }}>Prompt</label>
       <textarea
         attrs={{
@@ -418,6 +443,15 @@ function renderComposer(context: ChatViewContext): VNode {
         on={{
           input: (event: InputEvent) =>
             context.actions.updateDraft(inputValue(event)),
+          paste: (event: ClipboardEvent) => {
+            const files = Array.from(event.clipboardData?.files ?? []).filter((file) =>
+              file.type.startsWith("image/"),
+            );
+            if (files.length > 0) {
+              event.preventDefault();
+              context.actions.addImages(files);
+            }
+          },
           keydown: (event: KeyboardEvent) => {
             if (
               event.key === "Enter" &&
@@ -431,6 +465,23 @@ function renderComposer(context: ChatViewContext): VNode {
         }}
       ></textarea>
       <div attrs={{ class: "composer-actions" }}>
+        <input
+          attrs={{ type: "file", id: "composer-attach-input", accept: "image/png,image/jpeg,image/webp,image/gif", multiple: "", hidden: "" }}
+          on={{
+            change: (event: Event) => {
+              const input = event.target as HTMLInputElement;
+              context.actions.addImages(Array.from(input.files ?? []));
+              input.value = "";
+            },
+          }}
+        />
+        <button
+          attrs={{ type: "button", class: "attach-button", title: "Attach image (or paste / drop one)" }}
+          props={{ disabled: !live }}
+          on={{ click: () => document.getElementById("composer-attach-input")?.click() }}
+        >
+          Attach
+        </button>
         {snapshot?.activity.cancellable === true ? (
           <button
             attrs={{ type: "button", class: "danger-button" }}

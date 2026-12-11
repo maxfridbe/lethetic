@@ -32,7 +32,13 @@ fn estimate_structured_message_tokens(message: &Message) -> usize {
         .map(estimate_serialized_tokens)
         .unwrap_or_default();
 
-    estimate_tokens(&message.content).saturating_add(tool_call_tokens)
+    #[cfg(feature = "native")]
+    let image_tokens = crate::images::text_image_tokens(&message.content);
+    #[cfg(not(feature = "native"))]
+    let image_tokens = 0;
+    estimate_tokens(&message.content)
+        .saturating_add(tool_call_tokens)
+        .saturating_add(image_tokens)
 }
 
 /// Estimate the largest replay representation for a message.
@@ -883,9 +889,28 @@ impl ContextManager {
             .max_tokens
             .saturating_sub(files_tokens)
             .saturating_sub(system_tokens);
-        let total_msg_tokens: usize = self.messages.iter().map(estimate_message_tokens).sum();
+        let mut total_msg_tokens: usize = self.messages.iter().map(estimate_message_tokens).sum();
         if total_msg_tokens <= usable {
             return;
+        }
+        // Old images go first: replace them with "[image omitted]" before dropping messages.
+        #[cfg(feature = "native")]
+        {
+            let last_user = self.messages.iter().rposition(|m| m.role == "user");
+            for index in 0..self.messages.len() {
+                if total_msg_tokens <= usable {
+                    break;
+                }
+                if Some(index) == last_user || self.messages[index].role != "user" {
+                    continue;
+                }
+                if crate::images::omit_images(&mut self.messages[index].content) {
+                    total_msg_tokens = self.messages.iter().map(estimate_message_tokens).sum();
+                }
+            }
+            if total_msg_tokens <= usable {
+                return;
+            }
         }
 
         // The latest user turn and everything it has produced so far are the active request.

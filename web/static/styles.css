@@ -1844,3 +1844,8 @@ progress {
 .dictation-dialog { max-height: 90dvh; overflow: auto; }
 .dictation-dialog input[type="checkbox"] { display: inline-block; width: auto; margin-right: .4rem; }
 .dictation-dialog select { background: var(--surface-raised); color: var(--theme-output-fg); border: 1px solid var(--border); border-radius: .25rem; padding: .4rem; font: inherit; }
+
+.composer-attachments { display: flex; gap: 8px; flex-wrap: wrap; padding: 4px 0; }
+.attachment-chip { position: relative; display: inline-flex; }
+.attachment-chip img { width: 48px; height: 48px; object-fit: cover; border-radius: 6px; border: 1px solid currentColor; }
+.attachment-remove { position: absolute; top: -6px; right: -6px; width: 18px; height: 18px; padding: 0; border-radius: 50%; line-height: 1; cursor: pointer; }

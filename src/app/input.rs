@@ -971,10 +971,23 @@ fn handle_main_input_key(app: &mut App, key: event::KeyEvent) -> AppEventOutcome
         KeyCode::Enter => {
             let p = std::mem::take(&mut app.input);
             app.cursor_pos = 0;
+            if let Some(path) = p.trim().strip_prefix("/image ") {
+                app.attach_image_file(path);
+                return AppEventOutcome::Continue;
+            }
+            if p.trim() == "/paste-image" {
+                app.attach_clipboard_image();
+                return AppEventOutcome::Continue;
+            }
             if !p.trim().is_empty() {
                 app.should_redraw = true;
-                return AppEventOutcome::SendPrompt(p);
+                return AppEventOutcome::SendPrompt(app.prompt_with_pending_images(p));
             }
+        }
+        KeyCode::Char('v') | KeyCode::Char('V') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+            // Terminals cannot deliver image bytes; read the host clipboard instead.
+            app.attach_clipboard_image();
+            return AppEventOutcome::Continue;
         }
         KeyCode::Char('l') if key.modifiers.contains(KeyModifiers::CONTROL) => {
             app.clear_ui_preserving_context();
@@ -1157,6 +1170,54 @@ fn handle_main_input_key(app: &mut App, key: event::KeyEvent) -> AppEventOutcome
 }
 
 impl App {
+    /// `/image <path>`: attach an image file to the next prompt.
+    pub fn attach_image_file(&mut self, path: &str) {
+        #[cfg(feature = "native")]
+        {
+            let cwd = std::env::current_dir().unwrap_or_default();
+            let result = crate::images::attach_file(&cwd, path);
+            self.finish_image_attach(result);
+        }
+        #[cfg(not(feature = "native"))]
+        let _ = path;
+    }
+
+    /// Ctrl+V / `/paste-image`: attach the host clipboard's image.
+    pub fn attach_clipboard_image(&mut self) {
+        #[cfg(feature = "native")]
+        {
+            let cwd = std::env::current_dir().unwrap_or_default();
+            let result = crate::images::clipboard_png().and_then(|png| crate::images::attach_bytes(&cwd, &png));
+            self.finish_image_attach(result);
+        }
+    }
+
+    #[cfg(feature = "native")]
+    fn finish_image_attach(&mut self, result: Result<(String, u32, u32), String>) {
+        match result {
+            Ok((marker, width, height)) => {
+                self.pending_images.push((marker, width, height));
+                let labels: Vec<String> = self
+                    .pending_images
+                    .iter()
+                    .map(|(_, w, h)| crate::images::label(*w, *h))
+                    .collect();
+                self.stop_reason = format!("{} attached; type a prompt and press Enter to send", labels.join(" "));
+            }
+            Err(error) => self.stop_reason = format!("Image not attached: {error}"),
+        }
+        self.should_redraw = true;
+    }
+
+    /// The prompt with markers for any pending attachments prepended.
+    pub fn prompt_with_pending_images(&mut self, prompt: String) -> String {
+        if self.pending_images.is_empty() {
+            return prompt;
+        }
+        let markers: Vec<String> = self.pending_images.drain(..).map(|(m, _, _)| m).collect();
+        format!("{}\n{prompt}", markers.join("\n"))
+    }
+
     pub fn handle_paste(&mut self, text: &str) {
         if let Some(setup) = self.python_setup.as_mut() {
             match setup.stage {

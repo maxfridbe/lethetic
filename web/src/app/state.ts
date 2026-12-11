@@ -65,6 +65,12 @@ export interface ChatViewState {
   readonly debuggerWide: boolean;
   readonly debuggerDrawerDismissed: boolean;
   readonly draft: string;
+  readonly attachments: readonly {
+    readonly marker: string;
+    readonly width: number;
+    readonly height: number;
+    readonly thumb: string;
+  }[];
   readonly dictation?: DictationController;
   readonly chatStart: number;
   readonly chatWindow?: ChatWindow;
@@ -83,6 +89,8 @@ export interface ChatViewActions {
   readonly openPanel: (panel: "tool_approval" | "ask_user") => void;
   readonly updateDraft: (value: string) => void;
   readonly submitPrompt: () => void;
+  readonly addImages: (files: readonly File[]) => void;
+  readonly removeImage: (index: number) => void;
   readonly stop: () => void;
   readonly toggleDebugger: () => void;
   readonly onChatKeyDown: (event: KeyboardEvent) => void;
