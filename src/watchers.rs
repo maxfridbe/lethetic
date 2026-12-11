@@ -254,7 +254,7 @@ pub fn turn_end(stop_reason: Option<&str>, completion_tokens: Option<u32>) {
     let Some(d) = DISPATCHER.get() else { return };
     let (summary, calls, secs) = match d.state.lock() {
         Ok(s) => (
-            clip(&s.text, 200),
+            clip(&without_thinking(&s.text), 200),
             s.tool_calls,
             s.started.map(|t| t.elapsed().as_secs()).unwrap_or(0),
         ),
@@ -271,6 +271,25 @@ pub fn turn_end(stop_reason: Option<&str>, completion_tokens: Option<u32>) {
             "summary": summary,
         }),
     );
+}
+
+/// Drop `<think>...</think>` reasoning (also an unterminated trailing one) from streamed text.
+fn without_thinking(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("<think>") {
+        out.push_str(&rest[..start]);
+        match rest[start..].find("</think>") {
+            Some(end) => rest = &rest[start + end + "</think>".len()..],
+            None => return out,
+        }
+    }
+    if let Some(end) = rest.rfind("</think>") {
+        // Stream began inside a thinking block (the opening tag was a separate event).
+        rest = &rest[end + "</think>".len()..];
+    }
+    out.push_str(rest);
+    out
 }
 
 pub fn error(message: &str) {
@@ -327,6 +346,14 @@ mod tests {
         assert!(bad.validate().is_err());
         let empty: WatcherConfig = serde_yaml::from_str("command: []\n").unwrap();
         assert!(empty.validate().is_err());
+    }
+
+    #[test]
+    fn strips_thinking_from_summaries() {
+        assert_eq!(without_thinking("<think>a b</think>answer"), "answer");
+        assert_eq!(without_thinking("x</think>answer"), "answer");
+        assert_eq!(without_thinking("hi <think>unfinished"), "hi ");
+        assert_eq!(without_thinking("plain"), "plain");
     }
 
     #[test]
