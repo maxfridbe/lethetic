@@ -6,7 +6,7 @@ Library: from agentclient import AgentClient
 """
 import argparse, json, os, select, sys, time, uuid
 
-PING_EVERY, DEAD_AFTER = 5.0, 15.0
+PING_EVERY, DEAD_AFTER, STATUS_EVERY = 5.0, 15.0, 20.0
 
 
 class AgentClient:
@@ -114,6 +114,16 @@ class AgentClient:
 
     def status(self): return self.request("status")
 
+    def recover(self, since, wait=3.0):
+        """FIFOs have one reader per byte: if another process read `out` (a second
+        client, a debugging cat), events were stolen. Re-handshake and replay
+        everything after `since` from lethetic's ring; returns the replayed events."""
+        self.connect(since=since)
+        got, end = [], time.time() + wait
+        while time.time() < end:
+            got += [m for m in self.poll(0.25) if "seq" in m]
+        return got
+
     def run_prompt(self, text, timeout=900.0, on_event=None):
         """Send a prompt, wait for prompt_done; survive a dead peer by reconnecting."""
         start_seq = self.last_seq
@@ -122,6 +132,7 @@ class AgentClient:
             return {"ok": False, "error": ack}
         t0 = time.time()
         seen = []
+        last_check = time.time()
         while time.time() - t0 < timeout:
             for m in self.poll(0.5):
                 if "seq" in m:
@@ -131,6 +142,17 @@ class AgentClient:
                         return self._summary(seen, time.time() - t0, True)
             if self.peer_dead():
                 self.reconnect()
+            if time.time() - last_check >= STATUS_EVERY:
+                last_check = time.time()
+                try:
+                    idle = self.status().get("state") == "idle"
+                except TimeoutError:
+                    idle = False        # actor busy/slow: keep waiting
+                if idle:                # idle but no prompt_done seen: events were lost
+                    replay = self.recover(start_seq)
+                    seen = replay or seen
+                    if any(m["type"] == "prompt_done" for m in seen):
+                        return self._summary(seen, time.time() - t0, True)
         return self._summary(seen, time.time() - t0, False)
 
     @staticmethod

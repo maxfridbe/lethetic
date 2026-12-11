@@ -98,3 +98,11 @@ Answer with an `answer` message: a reply starting with `confirm`/`yes`/`ok`/`app
 into the system prompt (it is then in every request and survives trimming and compaction, the model
 is told to name the criterion each step advances and to re-restate on drift); any other reply is
 returned as a correction and the model must restate again.
+
+## One reader per pipe
+
+A FIFO delivers each byte to exactly one reader. If anything else reads `out` (a second controller, `cat`,
+a debugging script) it steals events from the real controller, which then waits for a `prompt_done` that
+never arrives. Run one reader. `AgentClient.run_prompt` defends against it: every 20 s of silence it asks
+`status`; if lethetic is `idle` it re-handshakes with `since=<seq at prompt start>` and takes the missed
+events (including `prompt_done`) from the 500-event replay ring.

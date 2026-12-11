@@ -72,4 +72,17 @@ while time.time() - t0 < 30:
 c3.close()
 c4 = AgentClient(D); c4.connect()
 check("actor not wedged by non-reading controller", c4.status()["state"] == "idle")
+# 6 final event after a multi-turn tool run, even if another reader steals events
+import threading
+c5 = AgentClient(D); c5.connect()
+stop = False
+def thief():
+    t = AgentClient(D); t.connect()      # second controller takes over the handshake and reads out
+    end = time.time() + 15            # steals for 15 s, then goes away
+    while not stop and time.time() < end: t.poll(0.05)
+th = threading.Thread(target=thief, daemon=True)
+th.start()
+r = c5.run_prompt("Create file three.txt containing 3, then read it back with read_file, then answer with the word done.", timeout=240)
+stop = True
+check("multi-turn tool run ends with prompt_done (even with a competing reader)", r["ok"] and r["tool_calls"] >= 1 and r["text"].strip() != "", f"turns={r['turns']} tools={r['tool_calls']}")
 print(f"{sum(results)}/{len(results)} passed"); sys.exit(0 if all(results) else 1)
