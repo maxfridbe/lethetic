@@ -144,6 +144,13 @@ impl App {
         self.active_cancellation_id = None;
     }
 
+    /// Reopens a turn that was just settled, with a new cancellation target, so
+    /// an automatic follow-up is accounted to it.
+    pub fn resume_logical_turn(&mut self, logical_turn_id: String) {
+        self.active_logical_turn_id = Some(logical_turn_id);
+        self.active_cancellation_id = Some(next_cancellation_id());
+    }
+
     /// Invalidates an independently cancellable operation without disturbing
     /// provider accounting that may belong to another operation.
     pub fn settle_standalone_cancellation(&mut self) {

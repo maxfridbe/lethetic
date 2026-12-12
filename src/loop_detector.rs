@@ -65,6 +65,17 @@ pub struct LoopDetector {
     pub config: LoopDetectorConfig,
 }
 
+/// Characters of recent text in which `phrase_threshold` self-correction
+/// phrases mean a loop.
+const PHRASE_WINDOW_CHARS: usize = 2_000;
+
+fn tail_chars(text: &str, count: usize) -> &str {
+    match text.char_indices().rev().nth(count.saturating_sub(1)) {
+        Some((index, _)) => &text[index..],
+        None => text,
+    }
+}
+
 impl LoopDetector {
     pub fn new(config: LoopDetectorConfig) -> Self {
         Self { config }
@@ -98,9 +109,13 @@ impl LoopDetector {
                 "Trying again",
                 "Wait I'll try",
             ];
+            // Only recent text counts: long, healthy reasoning says "Wait," ten
+            // times over 8-20K characters; a model going in circles says it
+            // every sentence or two.
+            let recent = tail_chars(content, PHRASE_WINDOW_CHARS);
             let mut total_phrases = 0;
             for p in phrases {
-                total_phrases += content.matches(p).count();
+                total_phrases += recent.matches(p).count();
             }
             if total_phrases >= self.config.phrase_threshold {
                 return Some(Detection {
@@ -210,6 +225,23 @@ mod tests {
                 .is_some()
         );
         assert!(detector.check("I will do this normally.").is_none());
+    }
+
+    /// Shaped like the qwen4 replies cut on 2026-12-12: ten corrections spread
+    /// over ~8K characters of different text.
+    #[test]
+    fn corrections_spread_over_long_reasoning_are_not_a_loop() {
+        let detector = LoopDetector::new(LoopDetectorConfig::default());
+        let mut long = String::new();
+        for step in 0..30 {
+            long.push_str("Wait, ");
+            for word in 0..130 {
+                long.push_str(&format!("w{}é ", step * 1_000 + word));
+            }
+            assert!(detector.check(&long).is_none(), "cut at step {step}");
+        }
+        let circles: String = (0..10).map(|n| format!("Wait, option {n} is better. ")).collect();
+        assert!(detector.check(&format!("{long}{circles}")).is_some());
     }
 
     #[test]

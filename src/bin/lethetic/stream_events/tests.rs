@@ -1087,11 +1087,19 @@ async fn a_loop_cut_auto_continues_unless_the_user_stopped() {
         if user_stopped {
             let _ = context.dispatch_app_event(AppEventOutcome::Stop).await;
         }
+        let turn = context.app.active_logical_turn_id.clone();
+        assert!(turn.is_some());
         let cancelled = StreamEvent::RequestCancelled { request_id: "r1".to_string() };
         handle_stream_event(&mut context, cancelled).await;
         let sent = auto_continue_messages(context.app);
         assert_eq!(sent.len(), usize::from(!user_stopped), "{sent:?}");
         assert!(sent.iter().all(|m| m.contains("cut off")));
         assert!(!context.app.loop_cut && !context.cancellation_pending);
+        // The follow-up request needs the turn to still be open.
+        let open = context.app.blocks.iter().all(|b| !b.content.contains("no active logical turn"));
+        assert!(open);
+        if user_stopped {
+            assert!(context.app.active_logical_turn_id.is_none());
+        }
     }
 }

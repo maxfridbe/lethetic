@@ -167,7 +167,7 @@ fn send_automatic_follow_up(context: &mut RuntimeContext<'_>, message: &str) {
 /// The loop detector cut this reply off. With todos still open, tell the model
 /// and ask again (same switch and limit as the other automatic follow-ups)
 /// instead of going idle as if the user had pressed stop.
-fn continue_after_loop_cut(context: &mut RuntimeContext<'_>) {
+fn continue_after_loop_cut(context: &mut RuntimeContext<'_>, turn: Option<String>) {
     context.app.stop_reason = "⚠ Loop detected — reply cut off".to_string();
     if !context.config.auto_continue_enabled()
         || context.lifecycle.is_shutting_down()
@@ -185,6 +185,11 @@ fn continue_after_loop_cut(context: &mut RuntimeContext<'_>) {
                 .log_debug(&format!("AUTO_CONTINUE: after loop cut ({count}/{max})"));
             context.app.stop_reason =
                 format!("→ Loop detected, reply cut off — auto-continue {count}/{max}");
+            // Settling the cancelled request closed the turn; a provider
+            // request is refused without one.
+            if let Some(turn) = turn {
+                context.app.resume_logical_turn(turn);
+            }
             send_automatic_follow_up(
                 context,
                 &lethetic::auto_continue::loop_cut_message(count, max),
@@ -1314,9 +1319,10 @@ pub(crate) async fn handle_stream_event(
                 .app
                 .log_debug(&format!("REQUEST_CANCELLED: {request_id}"));
             if context.cancellation_pending {
+                let turn = context.app.active_logical_turn_id.clone();
                 settle_provider_cancellation(context);
                 if std::mem::take(&mut context.app.loop_cut) && !context.app.is_processing {
-                    continue_after_loop_cut(context);
+                    continue_after_loop_cut(context, turn);
                 }
             }
         }

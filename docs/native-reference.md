@@ -481,7 +481,7 @@ All other model-originated tool names are rejected at dispatch in Python-only mo
 Combined NGram + phrase-frequency watchdog (the default). Only model text/thought output is checked — tool results (compiler errors, stack traces) are excluded to prevent false positives. Block length is not capped by default, because long legitimate reasoning tripped a pure size limit; the **Combined + block limit** mode (Ctrl+P → Loop Detection cycles modes) adds a 10,000-character cap back.
 
 - NGram window: 128 chars, threshold: 4 occurrences
-- Phrase frequency: tracks self-correction phrases (`"Actually,"`, `"Wait,"`, etc.)
+- Phrase frequency: tracks self-correction phrases (`"Actually,"`, `"Wait,"`, etc.); 10 within the last 2,000 characters count as a loop
 - On detection: auto-injects correction prompt; on persistent loop: hands control to user
 
 ### Background tasks

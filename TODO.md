@@ -58,7 +58,8 @@ Finding (nextcuda server log, PictureFrame session at ~387K tokens): 94% of serv
 
 ### 2026-12-12: the 10:17 loop (session 5647ce37)
 
-- **Fixed: loop-detector cuts went idle.** A 21K-character thinking turn was cut by the loop detector; lethetic then settled it as "Cancelled by user" and waited. It now auto-continues (reason `loop_cut`).
+- **Fixed: loop-detector cuts went idle.** A 21K-character thinking turn was cut by the loop detector; lethetic then settled it as "Cancelled by user" and waited. It now auto-continues (reason `loop_cut`), in the same logical turn.
+- **Fixed: the cut itself was a false positive.** The phrase check fired on the 10th "Wait,"/"Actually," anywhere in a reply; all three cuts that day were ordinary long reasoning (8K-21K characters, no repetition). Now 10 within the last 2,000 characters.
 - **Fixed: big files in `<working_context>`.** A 2,900-line file (33K tokens) was re-sent as the last message of every request: ~21 s of uncached reading per turn, and the newest tool result sat behind it. Now capped at 16 KiB in total. Suspected (not proven) to be why qwen4 kept restarting the same step; the prompt was also past 262K tokens.
 - **Open: repeated identical tool calls are only warned about.** qwen4 ran the same successful command 7+ times and ignored every `DUPLICATE TOOL CALL` note. After N identical calls with identical results lethetic should refuse to run it and say so, or stop and report.
 
