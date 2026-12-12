@@ -250,7 +250,13 @@ pub fn tool_result(name: &str, result: &str, is_error: bool) {
     emit(d, "tool_result", data);
 }
 
-pub fn turn_end(stop_reason: Option<&str>, completion_tokens: Option<u32>) {
+pub fn turn_end(
+    stop_reason: Option<&str>,
+    completion_tokens: Option<u32>,
+    prompt_tokens: Option<u32>,
+    cached_tokens: Option<u64>,
+    prefix_stable: Option<bool>,
+) {
     let Some(d) = DISPATCHER.get() else { return };
     let (summary, calls, secs) = match d.state.lock() {
         Ok(s) => (
@@ -266,6 +272,9 @@ pub fn turn_end(stop_reason: Option<&str>, completion_tokens: Option<u32>) {
         json!({
             "stop_reason": stop_reason,
             "completion_tokens": completion_tokens,
+            "prompt_tokens": prompt_tokens,
+            "cached_tokens": cached_tokens,
+            "prefix_stable": prefix_stable,
             "tool_calls": calls,
             "secs": secs,
             "summary": summary,
@@ -322,8 +331,16 @@ pub fn observe_stream(event: &crate::client::StreamEvent, model: &str) {
         E::Done {
             stop_reason,
             completion_tokens,
+            prompt_tokens,
+            usage,
             ..
-        } => turn_end(stop_reason.as_deref(), *completion_tokens),
+        } => turn_end(
+            stop_reason.as_deref(),
+            *completion_tokens,
+            *prompt_tokens,
+            usage.as_ref().map(|usage| usage.cache_read_input_tokens),
+            crate::context::last_prefix_report().map(|report| report.prefix_stable),
+        ),
         E::Error(message) => error(message),
         _ => {}
     }

@@ -474,7 +474,7 @@ pub fn observe_stream(ev: &crate::client::StreamEvent, model: &str) {
             }
             event("tool_result", body);
         }
-        E::Done { stop_reason, completion_tokens, prompt_tokens, .. } => {
+        E::Done { stop_reason, completion_tokens, prompt_tokens, usage, .. } => {
             let text = {
                 let mut s = STATE.lock().unwrap_or_else(|p| p.into_inner());
                 let t = crate::watchers::without_thinking(&s.turn_text).trim().to_string();
@@ -486,7 +486,10 @@ pub fn observe_stream(ev: &crate::client::StreamEvent, model: &str) {
             event(
                 "turn_end",
                 json!({"stop_reason": stop_reason, "completion_tokens": completion_tokens,
-                       "prompt_tokens": prompt_tokens, "text": clip(&text)}),
+                       "prompt_tokens": prompt_tokens,
+                       "cached_tokens": usage.as_ref().map(|u| u.cache_read_input_tokens),
+                       "prefix_stable": crate::context::last_prefix_report().map(|r| r.prefix_stable),
+                       "text": clip(&text)}),
             );
         }
         E::CompactionFinished { result, .. } => {

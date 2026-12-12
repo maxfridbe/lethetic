@@ -197,7 +197,7 @@ Each event is written as one JSON line to the command's stdin, for example
 | Event | `data` |
 |---|---|
 | `turn_start` | `model` |
-| `turn_end` | `stop_reason`, `completion_tokens`, `tool_calls`, `secs`, `summary` (first ~200 chars of the reply) |
+| `turn_end` | `stop_reason`, `completion_tokens`, `prompt_tokens`, `cached_tokens`, `prefix_stable`, `tool_calls`, `secs`, `summary` (first ~200 chars of the reply) |
 | `tool_call` | `name`, `args` (truncated; keys containing token/secret/password/api_key are redacted) |
 | `tool_result` | `name`, `ok`, `bytes` (and a short `excerpt` on error only) |
 | `error` | `message` (truncated) |

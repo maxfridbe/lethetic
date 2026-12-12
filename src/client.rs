@@ -249,6 +249,7 @@ pub struct PreparedLlmRequest {
     transcript_prefix: Vec<crate::context::Message>,
     raw_prompt: String,
     estimated_context_tokens: usize,
+    fingerprint: crate::context::RequestFingerprint,
     request: transport::PreparedAgentRequest,
 }
 
@@ -291,7 +292,39 @@ fn prepare_llm_request_with_start(
         transcript_prefix,
         raw_prompt: context_manager.get_raw_prompt(),
         estimated_context_tokens: api_context.estimated_tokens(),
+        fingerprint: crate::context::RequestFingerprint::of(api_context.messages()),
         request,
+    })
+}
+
+/// One line of the per-session `cache.jsonl`: what the server reported it
+/// reused for this request, next to whether lethetic kept the prefix stable.
+/// `cached_tokens` is null when the server does not report it.
+fn cache_log_line(
+    request_id: &str,
+    estimated_tokens: usize,
+    prompt_tokens: Option<u32>,
+    usage: Option<&crate::accounting::Usage>,
+    prefix: &crate::context::PrefixReport,
+) -> serde_json::Value {
+    let prompt = usage
+        .and_then(|usage| usage.total_input_tokens)
+        .or(prompt_tokens.map(u64::from));
+    let cached = usage
+        .map(|usage| usage.cache_read_input_tokens)
+        .filter(|cached| *cached > 0);
+    serde_json::json!({
+        "ts": chrono::Local::now().to_rfc3339(),
+        "request_id": request_id,
+        "prompt_tokens": prompt,
+        "cached_tokens": cached,
+        "estimated_tokens": estimated_tokens,
+        "messages": prefix.messages,
+        "previous_history": prefix.previous_history,
+        "common_prefix": prefix.common_prefix,
+        "prefix_stable": prefix.prefix_stable,
+        "first_changed": prefix.first_changed,
+        "prefix_hash": prefix.prefix_hash,
     })
 }
 
@@ -649,6 +682,7 @@ fn trigger_llm_request_with_surface_and_prepared_start_impl(
         transcript_prefix,
         raw_prompt,
         estimated_context_tokens: ctx_len,
+        fingerprint,
         request: prepared_request,
         ..
     } = prepared;
@@ -660,6 +694,7 @@ fn trigger_llm_request_with_surface_and_prepared_start_impl(
     let log_tx = tx.clone();
     let server_url = config.server_url.clone();
     let prefix = session_dir.unwrap_or_else(|| ".lethetic/".to_string());
+    let prefix_report = crate::context::record_request_prefix(&prefix, fingerprint);
 
     let _ = crate::app::write_session_file(&prefix, "last_raw_prompt.txt", raw_prompt.as_bytes());
     let _ =
@@ -997,6 +1032,18 @@ fn trigger_llm_request_with_surface_and_prepared_start_impl(
                             completion_tokens.map(u64::from),
                         )
                     });
+                    let cache_line = cache_log_line(
+                        &stream_request_id,
+                        ctx_len,
+                        prompt_tokens,
+                        usage.as_ref(),
+                        &prefix_report,
+                    );
+                    if let Ok(mut line) = serde_json::to_vec(&cache_line) {
+                        line.push(b'\n');
+                        let _ = crate::app::append_session_file(&prefix, "cache.jsonl", &line);
+                    }
+                    let _ = log_tx.send(StreamEvent::DebugLog(format!("CACHE|{cache_line}")));
                     let accounting = request_accounting(&config, &stream_request_id, usage, true);
                     let assistant_provider_content = pending_provider_content
                         .clone()

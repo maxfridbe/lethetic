@@ -66,7 +66,7 @@ peer. All pipe I/O is on separate threads; the actor only does non-blocking hand
 | `turn_start` | `model` (one per provider request) |
 | `tool_call` | `tool`, `args` (summary, secrets redacted) |
 | `tool_result` | `tool`, `bytes`, `is_error`, `excerpt` (errors only) |
-| `turn_end` | `stop_reason`, `completion_tokens`, `prompt_tokens`, `text` (reasoning stripped) |
+| `turn_end` | `stop_reason`, `completion_tokens`, `prompt_tokens`, `cached_tokens` (prompt tokens the server reused; 0 when it does not report them), `prefix_stable` (this request repeated the previous one's messages byte for byte; see `cache.jsonl` in docs/native-reference.md), `text` (reasoning stripped) |
 | `approval_needed` | `tool` |
 | `question` | `question` |
 | `compaction` | `ok`, `detail` |

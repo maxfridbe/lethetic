@@ -6,7 +6,10 @@ mod api;
 mod cache_tests;
 #[cfg(feature = "native")]
 mod filesystem;
-pub use api::{FileRead, PreparedApiContext};
+pub use api::{
+    FileRead, PrefixReport, PreparedApiContext, RequestFingerprint, last_prefix_report,
+    record_request_prefix,
+};
 
 const CHARS_PER_TOKEN: usize = 4;
 const ACTIVE_FILE_TURNS: usize = 3;

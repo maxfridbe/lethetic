@@ -273,3 +273,32 @@ fn stored_tool_results_are_shortened_once_with_their_envelope() {
     );
     assert!(api::shorten_stored_tool_result(&shortened).is_none(), "idempotent");
 }
+
+#[test]
+fn prefix_report_flags_a_rewritten_old_message() {
+    let session = "cache-tests-prefix-report";
+    let mut context = ContextManager::new(100_000, Some("prompt".to_string()));
+    context.add_message("user", "go");
+    context.set_todo_summary(Some("<todos>a</todos>".to_string()));
+    let first = RequestFingerprint::of(context.prepare_api_context().messages());
+    assert!(first.working_tail);
+    let report = record_request_prefix(session, first);
+    assert!(report.prefix_stable, "nothing to compare the first request with");
+
+    tool_step(&mut context, "a", 0);
+    context.set_todo_summary(Some("<todos>b</todos>".to_string()));
+    let report = record_request_prefix(
+        session,
+        RequestFingerprint::of(context.prepare_api_context().messages()),
+    );
+    assert!(report.prefix_stable, "{report:?}");
+    assert_eq!(report.previous_history, 2, "system + user; the old tail does not count");
+    assert_eq!(last_prefix_report(), Some(report));
+
+    // Rewriting an old message is reported with its position.
+    let mut rewritten = context.prepare_api_context().into_messages();
+    rewritten[1] = ApiMessage::user("go!");
+    let report = record_request_prefix(session, RequestFingerprint::of(&rewritten));
+    assert!(!report.prefix_stable);
+    assert_eq!(report.first_changed, Some(1));
+}

@@ -10,6 +10,116 @@ pub struct PreparedApiContext {
     estimated_tokens: usize,
 }
 
+/// Fingerprint of one request's messages, for watching prompt-cache reuse.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RequestFingerprint {
+    /// One hash per message, in order.
+    pub message_hashes: Vec<u64>,
+    /// Whether the last message is the trailing working context, which is
+    /// expected to change from one request to the next.
+    pub working_tail: bool,
+}
+
+/// How a request's prefix compares with the previous request of the same
+/// session: the server reuses its cache only for an exact token prefix, so
+/// every message of the previous request (bar its working-context tail)
+/// should reappear unchanged.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct PrefixReport {
+    pub messages: usize,
+    /// Messages of the previous request, without its working-context tail.
+    pub previous_history: usize,
+    /// Leading messages identical to the previous request.
+    pub common_prefix: usize,
+    /// `common_prefix` covers the whole previous history (true for the first request).
+    pub prefix_stable: bool,
+    /// First message that differs when the prefix is not stable.
+    pub first_changed: Option<usize>,
+    /// Hash of this request's first `previous_history` messages.
+    pub prefix_hash: String,
+}
+
+struct DebugHasher(std::collections::hash_map::DefaultHasher);
+
+impl std::fmt::Write for DebugHasher {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        std::hash::Hasher::write(&mut self.0, text.as_bytes());
+        Ok(())
+    }
+}
+
+fn message_hash(message: &Message) -> u64 {
+    use std::fmt::Write as _;
+    let mut hasher = DebugHasher(std::collections::hash_map::DefaultHasher::new());
+    let _ = write!(hasher, "{message:?}");
+    std::hash::Hasher::finish(&hasher.0)
+}
+
+impl RequestFingerprint {
+    pub fn of(messages: &[Message]) -> Self {
+        Self {
+            message_hashes: messages.iter().map(message_hash).collect(),
+            working_tail: messages
+                .last()
+                .is_some_and(|last| last.content.text().starts_with(WORKING_CONTEXT_HEADER)),
+        }
+    }
+
+    fn history_len(&self) -> usize {
+        self.message_hashes.len() - usize::from(self.working_tail)
+    }
+
+    /// Compare with the previous request's fingerprint.
+    pub fn compare(&self, previous: Option<&RequestFingerprint>) -> PrefixReport {
+        let previous_history = previous.map_or(0, RequestFingerprint::history_len);
+        let common_prefix = previous.map_or(0, |previous| {
+            previous
+                .message_hashes
+                .iter()
+                .zip(&self.message_hashes)
+                .take_while(|(a, b)| a == b)
+                .count()
+        });
+        let prefix_stable = common_prefix >= previous_history;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for hash in self.message_hashes.iter().take(previous_history) {
+            std::hash::Hasher::write_u64(&mut hasher, *hash);
+        }
+        PrefixReport {
+            messages: self.message_hashes.len(),
+            previous_history,
+            common_prefix,
+            prefix_stable,
+            first_changed: (!prefix_stable).then_some(common_prefix),
+            prefix_hash: format!("{:016x}", std::hash::Hasher::finish(&hasher)),
+        }
+    }
+}
+
+static PREVIOUS_REQUESTS: std::sync::Mutex<
+    Option<std::collections::HashMap<String, RequestFingerprint>>,
+> = std::sync::Mutex::new(None);
+static LAST_PREFIX_REPORT: std::sync::Mutex<Option<PrefixReport>> = std::sync::Mutex::new(None);
+
+/// Record a request about to be sent for `session` and report how its prefix
+/// compares with that session's previous request.
+pub fn record_request_prefix(session: &str, fingerprint: RequestFingerprint) -> PrefixReport {
+    let mut previous = PREVIOUS_REQUESTS.lock().unwrap_or_else(|poison| poison.into_inner());
+    let map = previous.get_or_insert_with(Default::default);
+    let report = fingerprint.compare(map.get(session));
+    map.insert(session.to_string(), fingerprint);
+    *LAST_PREFIX_REPORT.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(report.clone());
+    report
+}
+
+/// The report of the most recently recorded request, if any.
+pub fn last_prefix_report() -> Option<PrefixReport> {
+    LAST_PREFIX_REPORT
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .clone()
+}
+
 impl PreparedApiContext {
     pub fn messages(&self) -> &[Message] {
         &self.messages
