@@ -42,6 +42,7 @@ async fn test_process_image_file_not_found() {
         context_mode: None,
         watchers: Vec::new(),
         compact_at_percent: None,
+        compact_target_percent: None,
         auto_approve: false,
         auto_approve_deny: Vec::new(),
     };
@@ -91,6 +92,7 @@ async fn test_process_pdf_image_invalid_page() {
         context_mode: None,
         watchers: Vec::new(),
         compact_at_percent: None,
+        compact_target_percent: None,
         auto_approve: false,
         auto_approve_deny: Vec::new(),
     };
@@ -322,6 +324,7 @@ fn test_tool_registration() {
         context_mode: None,
         watchers: Vec::new(),
         compact_at_percent: None,
+        compact_target_percent: None,
         auto_approve: false,
         auto_approve_deny: Vec::new(),
     };

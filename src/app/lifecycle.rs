@@ -412,7 +412,7 @@ impl App {
             }
         }
         self.context_manager.clear();
-        self.context_manager.set_messages(messages);
+        self.context_manager.set_resumed_messages(messages);
         self.reset_session_view_state();
         self.needs_save = needs_migration_save;
         if needs_migration_save {

@@ -24,6 +24,9 @@ impl PreparedApiContext {
     }
 }
 
+/// Prefix of a mid-conversation system note sent as a user message.
+pub(crate) const SYSTEM_NOTE_PREFIX: &str = "[System note] ";
+
 #[derive(Default)]
 struct Projection {
     root_system: Option<String>,
@@ -154,16 +157,24 @@ pub enum FileRead {
     NonUtf8,
 }
 
-/// Tool results older than the most recent `FULL_TOOL_RESULTS` are shortened
-/// to their first and last lines in the request (the session keeps them in
-/// full). Tool output was ~87% of long sessions' context.
-const FULL_TOOL_RESULTS: usize = 6;
+/// When history is compacted (see `ContextManager::compact`), tool results
+/// older than the most recent `FULL_TOOL_RESULTS` are shortened to their first
+/// and last lines in the stored transcript, once. They used to be shortened in
+/// every request by a sliding window, which rewrote a different old message
+/// each turn and made the server re-read the conversation from there.
+pub(super) const FULL_TOOL_RESULTS: usize = 6;
 const SHORTENED_HEAD_LINES: usize = 20;
 const SHORTENED_TAIL_LINES: usize = 20;
 /// Outputs with few but very long lines are also cut by characters.
 const SHORTENED_MAX_CHARS: usize = 4_000;
 
+/// Marker present in every shortened output; shortening is never applied twice.
+const SHORTENED_MARKER: &str = "omitted from this older tool output";
+
 fn shorten_tool_output(text: &str) -> Option<String> {
+    if text.contains(SHORTENED_MARKER) {
+        return None;
+    }
     let lines: Vec<&str> = text.lines().collect();
     if lines.len() > SHORTENED_HEAD_LINES + SHORTENED_TAIL_LINES + 5 {
         let omitted = lines.len() - SHORTENED_HEAD_LINES - SHORTENED_TAIL_LINES;
@@ -194,21 +205,22 @@ fn floor_char_boundary(text: &str, mut index: usize) -> usize {
     index
 }
 
-fn shorten_old_tool_results(conversation: &mut [Message]) {
-    let tool_indices: Vec<usize> = conversation
-        .iter()
-        .enumerate()
-        .filter(|(_, message)| message.role == Role::Tool)
-        .map(|(index, _)| index)
-        .collect();
-    let keep_from = tool_indices.len().saturating_sub(FULL_TOOL_RESULTS);
-    for &index in &tool_indices[..keep_from] {
-        if let Content::Text(text) = &conversation[index].content
-            && let Some(shortened) = shorten_tool_output(text)
-        {
-            conversation[index].content = Content::Text(shortened);
-        }
+/// Shorten the result inside a stored tool message (its envelope and call id
+/// stay intact). `None` when it is short, already shortened, or unparseable.
+pub(super) fn shorten_stored_tool_result(content: &str) -> Option<String> {
+    const RESULT_PREFIX: &str = "result:<|'|>";
+    const ID_SEPARATOR: &str = "<|'|>,tool_call_id:<|'|>";
+    let result_start = content.find(RESULT_PREFIX)? + RESULT_PREFIX.len();
+    let separator = content.rfind(ID_SEPARATOR)?;
+    if separator < result_start {
+        return None;
     }
+    let shortened = shorten_tool_output(&content[result_start..separator])?;
+    Some(format!(
+        "{}{shortened}{}",
+        &content[..result_start],
+        &content[separator..]
+    ))
 }
 
 pub(super) fn prepare(
@@ -231,7 +243,6 @@ pub(super) fn prepare(
         *root = root.trim_end().to_string();
         projection.final_guidance = Some(guidance.to_string());
     }
-    shorten_old_tool_results(&mut projection.conversation);
     let base_messages = assemble_messages(ctx.mode, &projection, &FileSections::default());
     let mut base_estimate = estimate_api_messages(&base_messages);
     trim_projected_conversation(
@@ -353,13 +364,30 @@ fn project_messages(ctx: &ContextManager) -> Projection {
     let mut history_system = Vec::new();
     let mut conversation = Vec::new();
     let mut call_ids = UniqueCallIds::default();
+    // A working-directory change recorded mid-conversation is sent where it
+    // happened, as user notes, instead of being folded
+    // into the system message: changing the first message would make the
+    // server re-read the whole conversation. They wait until the current
+    // tool batch has all its results, so a call and its result stay adjacent.
+    let mut pending_notes: Vec<String> = Vec::new();
+    let flush_notes = |pending: &mut Vec<String>, conversation: &mut Vec<Message>| {
+        for note in pending.drain(..) {
+            conversation.push(Message::user(format!("{SYSTEM_NOTE_PREFIX}{note}")));
+        }
+    };
     for message in &ctx.messages {
+        if matches!(message.role.as_str(), "user" | "assistant") {
+            flush_notes(&mut pending_notes, &mut conversation);
+        }
         match message.role.as_str() {
-            "system" => {
-                if !message.content.is_empty() {
-                    history_system.push(message.content.clone());
-                }
+            "system" if message.content.is_empty() => {}
+            "system"
+                if !conversation.is_empty()
+                    && message.content.starts_with(super::CWD_NOTE_PREFIX) =>
+            {
+                pending_notes.push(message.content.clone())
             }
+            "system" => history_system.push(message.content.clone()),
             "user" => conversation.push(user_message(&message.content, &ctx.cwd)),
             "assistant"
                 if message.tool_calls.as_deref().unwrap_or_default().is_empty()
@@ -431,6 +459,7 @@ fn project_messages(ctx: &ContextManager) -> Projection {
             _ => {}
         }
     }
+    flush_notes(&mut pending_notes, &mut conversation);
 
     Projection {
         root_system,
@@ -440,10 +469,16 @@ fn project_messages(ctx: &ContextManager) -> Projection {
     }
 }
 
-/// Build the request. The system message holds only the stable prompt, so the
-/// server can reuse its processed prefix across turns; cached files and the
-/// todo list, which change as the model works, ride on the latest user
-/// message instead. Without a user message they fall back to the system one.
+/// Opening line of the trailing working-context message.
+pub(crate) const WORKING_CONTEXT_HEADER: &str = "<working_context>\nRefreshed for every request (cached files, todo list, background tasks); not a new instruction.";
+const WORKING_CONTEXT_FOOTER: &str = "</working_context>";
+
+/// Build the request. Everything already sent stays byte-identical from one
+/// request to the next, so the server can reuse its processed prefix: the
+/// system message holds only the stable prompt, and the parts that change as
+/// the model works (cached files, the todo list, background tasks) ride in one
+/// extra user message after the last real one. Only that tail differs between
+/// requests. Without any conversation they fall back to the system message.
 fn assemble_messages(
     mode: ContextMode,
     projection: &Projection,
@@ -480,23 +515,12 @@ fn assemble_messages(
     system.extend(projection.history_system.iter().cloned());
 
     let mut conversation = projection.conversation.clone();
-    let latest_user = conversation
-        .iter()
-        .rposition(|message| message.role == Role::User);
-    match latest_user {
-        Some(index) if !working.is_empty() => {
-            let block = working.join("\n\n");
-            let message = &mut conversation[index];
-            message.content = match &message.content {
-                Content::Text(text) => Content::Text(format!("{block}\n\n{text}")),
-                Content::Parts(parts) => {
-                    let mut with_block = vec![ContentPart::Text(block)];
-                    with_block.extend(parts.iter().cloned());
-                    Content::Parts(with_block)
-                }
-            };
+    if !working.is_empty() {
+        if conversation.is_empty() {
+            system.extend(working);
+        } else {
+            conversation.push(Message::user(working_context_message(&working)));
         }
-        _ => system.extend(working),
     }
 
     if let Some(guidance) = &projection.final_guidance {
@@ -508,6 +532,13 @@ fn assemble_messages(
     }
     messages.extend(conversation);
     messages
+}
+
+fn working_context_message(parts: &[String]) -> String {
+    format!(
+        "{WORKING_CONTEXT_HEADER}\n\n{}\n{WORKING_CONTEXT_FOOTER}",
+        parts.join("\n\n")
+    )
 }
 
 fn prepare_files(

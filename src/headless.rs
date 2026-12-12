@@ -650,6 +650,7 @@ pub async fn run_agent_accounted_with_runtime(
     }
 
     let mut context = ContextManager::new(config.input_token_budget(), Some(resolved));
+    context.set_compact_target_tokens(config.compact_target_tokens());
     if let Some(mode) = config.context_mode {
         context.mode = mode;
     }

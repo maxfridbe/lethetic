@@ -1100,6 +1100,7 @@ mod tests {
             context_mode: None,
             watchers: Vec::new(),
             compact_at_percent: None,
+            compact_target_percent: None,
             auto_approve: false,
             auto_approve_deny: Vec::new(),
         };

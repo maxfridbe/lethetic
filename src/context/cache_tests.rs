@@ -1,0 +1,275 @@
+//! Prompt-cache stability: what was sent once must be sent again byte for
+//! byte, except at a deliberate compaction.
+use super::*;
+use crate::engine::transport_types::Message as ApiMessage;
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+fn call(id: &str) -> ToolCall {
+    ToolCall {
+        id: id.to_string(),
+        provider_id: None,
+        function: FunctionCall {
+            name: "run_shell_command".to_string(),
+            arguments: serde_json::json!({"command": format!("echo {id}")}),
+        },
+    }
+}
+
+fn long_output(seed: usize) -> String {
+    (0..120).map(|line| format!("output {seed} line {line}\n")).collect()
+}
+
+fn render(messages: &[ApiMessage]) -> Vec<String> {
+    messages.iter().map(|message| format!("{message:?}")).collect()
+}
+
+fn is_working_context(message: &ApiMessage) -> bool {
+    message.content.text().starts_with(api::WORKING_CONTEXT_HEADER)
+}
+
+fn tool_step(context: &mut ContextManager, id: &str, seed: usize) {
+    context.upsert_assistant_tool_call_with_provider("", vec![call(id)], None);
+    context.add_tool_message_with_status(
+        id.to_string(),
+        "run_shell_command",
+        &long_output(seed),
+        false,
+    );
+}
+
+/// Every message of `before` except its trailing working context reappears,
+/// byte-identical and in place, at the start of `after`.
+fn assert_extends(before: &[ApiMessage], after: &[ApiMessage]) {
+    let history = match before.last() {
+        Some(last) if is_working_context(last) => &before[..before.len() - 1],
+        _ => before,
+    };
+    assert!(after.len() > history.len(), "the next request only grows");
+    assert_eq!(render(history), render(&after[..history.len()]));
+}
+
+#[test]
+fn requests_extend_each_other_while_todos_files_and_background_change() {
+    let disk = RefCell::new(HashMap::from([("src/a.rs".to_string(), "fn a() {}".to_string())]));
+    let read = |path: &str, _limit: usize| match disk.borrow().get(path) {
+        Some(content) => FileRead::Complete(content.clone()),
+        None => FileRead::Unavailable,
+    };
+    let mut context = ContextManager::new(400_000, Some("You are a coding agent.".to_string()));
+    context.add_message("user", "fix the build");
+    context.update_latest_file("src/a.rs".to_string(), "fn a() {}".to_string());
+    context.set_todo_summary(Some("<todos>\n1. [ ] fix build\n</todos>".to_string()));
+    let mut previous = context.prepare_api_context_with_files(&read).into_messages();
+    assert!(is_working_context(previous.last().unwrap()));
+    // The user's own message is sent as typed, not with blocks prepended.
+    assert_eq!(previous[1].content.text(), "fix the build");
+
+    for step in 0..12 {
+        tool_step(&mut context, &format!("call_{step}"), step);
+        // Everything dynamic changes between requests.
+        disk.borrow_mut()
+            .insert("src/a.rs".to_string(), format!("fn a() {{ {step} }}"));
+        context.set_todo_summary(Some(format!("<todos>\n1. [{step}] fix build\n</todos>")));
+        context.set_background_summary(
+            (step % 2 == 0).then(|| format!("<background_tasks>\ntask {step} running\n</background_tasks>")),
+        );
+        if step == 6 {
+            context.add_message("user", "also run the tests");
+        }
+        let next = context.prepare_api_context_with_files(&read).into_messages();
+        assert_extends(&previous, &next);
+        let tail = next.last().unwrap().content.text();
+        assert!(tail.contains(&format!("fn a() {{ {step} }}")), "the tail has the file as it is on disk now");
+        assert!(tail.contains(&format!("1. [{step}] fix build")));
+        previous = next;
+    }
+    // More than six tool results, none rewritten: they are only shortened at a compaction.
+    assert!(
+        previous.iter().all(|m| !m.content.text().contains("omitted from this older tool output"))
+    );
+}
+
+#[test]
+fn a_changed_working_directory_does_not_rewrite_the_system_message() {
+    let mut context = ContextManager::new(100_000, Some("prompt".to_string()));
+    context.set_cwd("/work".to_string());
+    context.add_message("user", "go");
+    tool_step(&mut context, "a", 0);
+    let before = context.prepare_api_context().into_messages();
+    context.set_cwd("/work/sub".to_string());
+    tool_step(&mut context, "b", 1);
+    let after = context.prepare_api_context().into_messages();
+    assert_extends(&before, &after);
+    assert!(after[0].content.text().contains("Current working directory: /work"));
+    assert!(!after[0].content.text().contains("/work/sub"));
+    let note = after
+        .iter()
+        .position(|m| m.content.text() == format!("{}Current working directory: /work/sub", api::SYSTEM_NOTE_PREFIX))
+        .expect("the change is sent in place");
+    // After the batch's result, before the next call.
+    assert_eq!(after[note - 1].role, crate::engine::transport_types::Role::Tool);
+}
+
+fn assert_pairs_intact(messages: &[ApiMessage]) {
+    use crate::engine::transport_types::Role;
+    let mut open: Vec<String> = Vec::new();
+    for message in messages {
+        match message.role {
+            Role::Assistant => {
+                assert!(open.is_empty(), "every call is answered before the next turn");
+                open = message.tool_calls.iter().map(|call| call.id.clone()).collect();
+            }
+            Role::Tool => {
+                let id = message.tool_call_id.clone().unwrap();
+                let at = open.iter().position(|open| *open == id).expect("a result follows its call");
+                open.remove(at);
+            }
+            _ => assert!(open.is_empty(), "nothing comes between a call and its result"),
+        }
+    }
+}
+
+#[test]
+fn compaction_fires_once_then_history_stays_stable() {
+    let mut context = ContextManager::new(30_000, Some("prompt".to_string()));
+    context.set_compact_target_tokens(12_000);
+    let compactions = |context: &ContextManager| {
+        context
+            .get_messages()
+            .iter()
+            .find(|m| m.content.starts_with(COMPACTION_NOTE_PREFIX))
+            .map(|m| compaction_note_count(&m.content))
+    };
+    let mut step = 0;
+    let mut turn = 0;
+    // Grow until the first compaction.
+    while compactions(&context).is_none() {
+        if step % 5 == 0 {
+            context.add_message("user", &format!("turn {turn}"));
+            turn += 1;
+        }
+        tool_step(&mut context, &format!("c{step}"), step);
+        step += 1;
+        assert!(step < 500, "history over budget must compact");
+    }
+    let dropped = compactions(&context).unwrap();
+    assert!(context.history_tokens() <= context.compact_target_tokens());
+    assert_pairs_intact(context.prepare_api_context().messages());
+    let first = context.get_messages().iter().find(|m| m.role != "system").unwrap();
+    assert_eq!(first.role, "user", "whole turns are dropped");
+    // Old results were shortened once, in the stored transcript; the newest are whole.
+    let tools: Vec<&Message> = context.get_messages().iter().filter(|m| m.role == "tool").collect();
+    assert!(tools.len() > api::FULL_TOOL_RESULTS);
+    assert!(tools[0].content.contains("omitted from this older tool output"));
+    assert!(tools.iter().rev().take(api::FULL_TOOL_RESULTS).all(|m| !m.content.contains("omitted")));
+
+    // Then: append without any rewriting until the budget is reached again.
+    let mut previous = context.prepare_api_context().into_messages();
+    let mut stable_turns = 0;
+    loop {
+        if step % 5 == 0 {
+            context.add_message("user", &format!("turn {turn}"));
+            turn += 1;
+        }
+        tool_step(&mut context, &format!("c{step}"), step);
+        step += 1;
+        let next = context.prepare_api_context().into_messages();
+        if compactions(&context) != Some(dropped) {
+            break;
+        }
+        assert_extends(&previous, &next);
+        previous = next;
+        stable_turns += 1;
+    }
+    // The gap between budget and target (18k tokens) holds many ~1k-token steps.
+    assert!(stable_turns >= 10, "only {stable_turns} steps between compactions");
+    assert!(compactions(&context).unwrap() > dropped, "the note counts all compactions");
+    assert_eq!(
+        context
+            .get_messages()
+            .iter()
+            .filter(|m| m.content.starts_with(COMPACTION_NOTE_PREFIX))
+            .count(),
+        1
+    );
+    assert_pairs_intact(context.prepare_api_context().messages());
+}
+
+#[test]
+fn compaction_never_separates_a_call_from_its_result() {
+    // One long turn with several parallel results per call and no user cut
+    // point other than the active turn.
+    let mut context = ContextManager::new(20_000, None);
+    context.set_compact_target_tokens(8_000);
+    context.add_message("user", "old turn");
+    for step in 0..6 {
+        context.upsert_assistant_tool_call_with_provider(
+            "",
+            vec![call(&format!("p{step}a")), call(&format!("p{step}b"))],
+            None,
+        );
+        for suffix in ["a", "b"] {
+            context.add_tool_message_with_status(
+                format!("p{step}{suffix}"),
+                "run_shell_command",
+                &long_output(step),
+                false,
+            );
+        }
+    }
+    context.add_message("user", "active turn");
+    for step in 0..40 {
+        tool_step(&mut context, &format!("q{step}"), step);
+        assert_pairs_intact(context.prepare_api_context().messages());
+    }
+}
+
+#[test]
+fn headless_history_without_user_messages_keeps_the_last_call() {
+    let mut context = ContextManager::new(6_000, None);
+    context.set_compact_target_tokens(3_000);
+    for step in 0..30 {
+        tool_step(&mut context, &format!("h{step}"), step);
+        assert_pairs_intact(context.prepare_api_context().messages());
+        assert_eq!(context.get_messages().last().unwrap().role, "tool");
+    }
+}
+
+#[test]
+fn resuming_a_large_session_compacts_it_once() {
+    let mut source = ContextManager::new(1_000_000, Some("prompt".to_string()));
+    for turn in 0..10 {
+        source.add_message("user", &format!("turn {turn}"));
+        for step in 0..5 {
+            tool_step(&mut source, &format!("r{turn}_{step}"), step);
+        }
+    }
+    let messages = source.get_messages().to_vec();
+    let mut resumed = ContextManager::new(60_000, Some("prompt".to_string()));
+    resumed.set_compact_target_tokens(20_000);
+    assert!(resumed.set_resumed_messages(messages.clone()));
+    assert!(resumed.history_tokens() <= 20_000);
+    let first = resumed.prepare_api_context().into_messages();
+    tool_step(&mut resumed, "after", 0);
+    assert_extends(&first, &resumed.prepare_api_context().into_messages());
+
+    // Below the low-water mark nothing changes.
+    let mut small = ContextManager::new(1_000_000, Some("prompt".to_string()));
+    assert!(!small.set_resumed_messages(messages.clone()));
+    assert_eq!(small.get_messages(), messages.as_slice());
+}
+
+#[test]
+fn stored_tool_results_are_shortened_once_with_their_envelope() {
+    let mut context = ContextManager::new(1_000_000, None);
+    context.add_tool_message_with_status("id7".to_string(), "read_file", &long_output(1), false);
+    let stored = context.get_messages()[0].content.clone();
+    let shortened = api::shorten_stored_tool_result(&stored).unwrap();
+    assert!(shortened.len() < stored.len());
+    assert_eq!(
+        ContextManager::extract_tool_result_fields(&shortened).unwrap().0,
+        "id7"
+    );
+    assert!(api::shorten_stored_tool_result(&shortened).is_none(), "idempotent");
+}

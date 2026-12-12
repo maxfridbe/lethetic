@@ -2,6 +2,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 mod api;
+#[cfg(test)]
+mod cache_tests;
 #[cfg(feature = "native")]
 mod filesystem;
 pub use api::{FileRead, PreparedApiContext};
@@ -307,6 +309,9 @@ pub struct ContextManager {
     /// Running or unreviewed background tasks, refreshed by the run loop.
     pub(crate) background_summary: Option<String>,
     pub(crate) max_tokens: usize,
+    /// Low-water mark a compaction trims history down to (see `compact`).
+    /// `None`: 11/16 of `max_tokens` (55% of the window at the 80% budget).
+    pub(crate) compact_target_tokens: Option<usize>,
     pub(crate) messages: Vec<Message>,
     pub(crate) system_prompt: Option<String>,
     pub(crate) cwd: String,
@@ -325,6 +330,7 @@ impl ContextManager {
             todo_summary: None,
             background_summary: None,
             max_tokens,
+            compact_target_tokens: None,
             messages: Vec::new(),
             system_prompt,
             cwd: ".".to_string(),
@@ -349,12 +355,26 @@ impl ContextManager {
         Ok(())
     }
 
+    /// Set the low-water mark compaction trims history down to. Clamped
+    /// below the input budget so compaction always leaves room to grow.
+    pub fn set_compact_target_tokens(&mut self, tokens: usize) {
+        self.compact_target_tokens = Some(tokens);
+    }
+
+    /// The low-water mark, never above 9/10 of the input budget.
+    pub fn compact_target_tokens(&self) -> usize {
+        let ceiling = self.max_tokens / 10 * 9;
+        self.compact_target_tokens
+            .unwrap_or(self.max_tokens / 16 * 11)
+            .min(ceiling)
+    }
+
     pub fn set_cwd(&mut self, cwd: String) {
         if self.cwd != cwd {
             self.cwd = cwd;
             self.add_message(
                 "system",
-                &format!("Current working directory: {}", self.cwd),
+                &format!("{CWD_NOTE_PREFIX}{}", self.cwd),
             );
         }
     }
@@ -495,6 +515,21 @@ impl ContextManager {
     pub fn set_messages(&mut self, messages: Vec<Message>) {
         self.messages = messages;
         self.trim_context();
+    }
+
+    /// Install a resumed session's messages. Resuming re-reads the whole
+    /// prompt on the server anyway, so a history above the low-water mark is
+    /// compacted now (once) rather than at a later, otherwise cheap, turn.
+    /// Returns whether it compacted.
+    pub fn set_resumed_messages(&mut self, messages: Vec<Message>) -> bool {
+        self.messages = messages;
+        let (usable, target) = self.compaction_marks();
+        let compact = self.history_tokens() > target;
+        if compact {
+            self.compact(target, usable);
+        }
+        self.trim_context();
+        compact
     }
 
     pub fn add_assistant_message(
@@ -881,85 +916,171 @@ impl ContextManager {
         raw_prompt_tokens.saturating_add(replay_tokens.saturating_sub(structured_tokens))
     }
 
-    fn trim_context(&mut self) {
+    fn history_tokens(&self) -> usize {
+        self.messages.iter().map(estimate_message_tokens).sum()
+    }
+
+    /// (high water, low water) for the stored history: the input budget and
+    /// the compaction target, each less the system prompt and cached files.
+    fn compaction_marks(&self) -> (usize, usize) {
         let files_tokens = self.all_cached_token_total();
         let system_tokens = self
             .system_prompt
             .as_deref()
             .map(estimate_tokens)
             .unwrap_or_default();
-        let usable = self
-            .max_tokens
-            .saturating_sub(files_tokens)
-            .saturating_sub(system_tokens);
-        let mut total_msg_tokens: usize = self.messages.iter().map(estimate_message_tokens).sum();
-        if total_msg_tokens <= usable {
+        let fixed = files_tokens.saturating_add(system_tokens);
+        (
+            self.max_tokens.saturating_sub(fixed),
+            self.compact_target_tokens().saturating_sub(fixed),
+        )
+    }
+
+    /// Keep history within budget with hysteresis. Below the budget nothing
+    /// is touched, so every request extends the previous one and the server
+    /// reuses its whole processed prefix. Over it, history is compacted once
+    /// down to the low-water mark; the next compaction comes only after the
+    /// history has grown by the gap between the two again.
+    fn trim_context(&mut self) {
+        let (usable, target) = self.compaction_marks();
+        if self.history_tokens() <= usable {
             return;
         }
-        // Old images go first: replace them with "[image omitted]" before dropping messages.
+        self.compact(target, usable);
+        self.elide_active_request_bulk(usable);
+    }
+
+    /// One compaction: old images are omitted, tool results older than the
+    /// newest few are shortened, and if that is not enough the oldest whole
+    /// turns are dropped (a cut only ever falls on a user message, so a tool
+    /// call is never separated from its result) and a single stable note says
+    /// so. The latest user turn and everything after it is never dropped.
+    /// The note is left out when it alone would not fit within `ceiling`.
+    pub fn compact(&mut self, target: usize, ceiling: usize) {
+        if self.messages.is_empty() {
+            return;
+        }
         #[cfg(feature = "native")]
         {
             let last_user = self.messages.iter().rposition(|m| m.role == "user");
             for index in 0..self.messages.len() {
-                if total_msg_tokens <= usable {
+                if self.history_tokens() <= target {
                     break;
                 }
                 if Some(index) == last_user || self.messages[index].role != "user" {
                     continue;
                 }
-                if crate::images::omit_images(&mut self.messages[index].content) {
-                    total_msg_tokens = self.messages.iter().map(estimate_message_tokens).sum();
-                }
-            }
-            if total_msg_tokens <= usable {
-                return;
+                let _ = crate::images::omit_images(&mut self.messages[index].content);
             }
         }
 
-        // The latest user turn and everything it has produced so far are the active request.
-        // Never erase that request to make an estimate look valid; request preparation will
-        // reject it if the fixed context plus this protected suffix cannot fit.
+        let tool_indices: Vec<usize> = self
+            .messages
+            .iter()
+            .enumerate()
+            .filter(|(_, message)| message.role == "tool")
+            .map(|(index, _)| index)
+            .collect();
+        let keep_from = tool_indices.len().saturating_sub(api::FULL_TOOL_RESULTS);
+        for &index in &tool_indices[..keep_from] {
+            if self.messages[index].provider_content.is_some() {
+                continue;
+            }
+            if let Some(shortened) = api::shorten_stored_tool_result(&self.messages[index].content)
+            {
+                self.messages[index].content = shortened;
+            }
+        }
+        if self.history_tokens() <= target {
+            return;
+        }
+
+        // Drop whole turns from the front, down to the low-water mark.
+        let mut earlier = 0_usize;
+        self.messages.retain(|message| {
+            let note = message.role == "system" && message.content.starts_with(COMPACTION_NOTE_PREFIX);
+            if note {
+                earlier = earlier.saturating_add(compaction_note_count(&message.content));
+            }
+            !note
+        });
         let protected_start = self
             .messages
             .iter()
             .rposition(|message| message.role == "user")
+            .or_else(|| {
+                // No user message (a headless run): keep the last call and its results.
+                self.messages
+                    .iter()
+                    .rposition(|message| message.role != "tool" && message.role != "system")
+            })
             .unwrap_or(self.messages.len());
-        let mut need_to_drop = total_msg_tokens.saturating_sub(usable);
-        let mut dropped = vec![false; self.messages.len()];
-        let mut index = 0;
-
-        while index < protected_start && need_to_drop > 0 {
-            let message = &self.messages[index];
-            if message.role == "system" {
-                index += 1;
-                continue;
-            }
-
-            let mut end = index + 1;
-            if message.role == "assistant" && message.tool_calls.is_some() {
-                while end < protected_start && self.messages[end].role == "tool" {
-                    end += 1;
+        let costs: Vec<usize> = self
+            .messages
+            .iter()
+            .map(|message| {
+                if message.role == "system" {
+                    0
+                } else {
+                    estimate_message_tokens(message)
                 }
-            }
-            let unit_cost = self.messages[index..end]
-                .iter()
-                .fold(0_usize, |total, message| {
-                    total.saturating_add(estimate_message_tokens(message))
-                });
-            dropped[index..end].fill(true);
-            need_to_drop = need_to_drop.saturating_sub(unit_cost);
-            index = end;
+            })
+            .collect();
+        // System messages stay, and so does the note this compaction leaves.
+        let fixed: usize = self
+            .messages
+            .iter()
+            .filter(|message| message.role == "system")
+            .map(estimate_message_tokens)
+            .sum::<usize>()
+            .saturating_add(estimate_tokens(&compaction_note(usize::MAX)));
+        let mut suffix = vec![0_usize; costs.len() + 1];
+        for index in (0..costs.len()).rev() {
+            suffix[index] = suffix[index + 1].saturating_add(costs[index]);
         }
-
-        if dropped.iter().any(|dropped| *dropped) {
+        let has_user = self.messages.iter().any(|message| message.role == "user");
+        let cut = (0..=protected_start.min(self.messages.len().saturating_sub(1)))
+            .filter(|&index| {
+                let role = self.messages[index].role.as_str();
+                if has_user {
+                    role == "user"
+                } else {
+                    role == "assistant"
+                }
+            })
+            .find(|&index| fixed.saturating_add(suffix[index]) <= target)
+            .unwrap_or(protected_start);
+        let dropped = self.messages[..cut]
+            .iter()
+            .filter(|message| message.role != "system")
+            .count();
+        if dropped > 0 {
             let mut index = 0;
-            self.messages.retain(|_| {
-                let keep = !dropped[index];
+            self.messages.retain(|message| {
+                let keep = index >= cut || message.role == "system";
                 index += 1;
                 keep
             });
         }
-        self.elide_active_request_bulk(usable);
+        let total = earlier.saturating_add(dropped);
+        let note = compaction_note(total);
+        if total > 0 && self.history_tokens().saturating_add(estimate_tokens(&note)) <= ceiling {
+            let at = self
+                .messages
+                .iter()
+                .position(|message| message.role != "system")
+                .unwrap_or(self.messages.len());
+            self.messages.insert(
+                at,
+                Message {
+                    role: "system".to_string(),
+                    content: note,
+                    tool_calls: None,
+                    provider_content: None,
+                    tool_result_is_error: false,
+                },
+            );
+        }
     }
 
     /// When even the active request alone is over budget (a long tool-using turn),
@@ -1009,6 +1130,27 @@ fn elide_long_strings(value: &mut serde_json::Value, keep: usize) {
         serde_json::Value::Object(map) => map.values_mut().for_each(|v| elide_long_strings(v, keep)),
         _ => {}
     }
+}
+
+/// Start of the system message `set_cwd` records.
+pub(crate) const CWD_NOTE_PREFIX: &str = "Current working directory: ";
+
+/// Start of the system note a compaction leaves in place of dropped turns.
+pub const COMPACTION_NOTE_PREFIX: &str = "[lethetic compaction] ";
+
+fn compaction_note(dropped: usize) -> String {
+    format!(
+        "{COMPACTION_NOTE_PREFIX}{dropped} earlier messages were dropped from this context to keep it within the \
+         context budget, and older tool outputs were shortened. The session transcript in the .lethetic session \
+         DB still shows them; re-run a tool or re-read a file if you need something from that part."
+    )
+}
+
+fn compaction_note_count(note: &str) -> usize {
+    note.strip_prefix(COMPACTION_NOTE_PREFIX)
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|count| count.parse().ok())
+        .unwrap_or(0)
 }
 
 pub(crate) fn sanitize_file_content(content: &str) -> String {
@@ -1307,10 +1449,13 @@ mod tests {
             context.add_message("user", "x");
         }
 
-        assert_eq!(context.get_messages().len(), 3);
+        // Compaction drops down to the low-water mark (here: the active
+        // turn alone) rather than one message at a time.
+        let kept = context.get_messages().len();
+        assert!((1..=3).contains(&kept), "kept {kept}");
         let prepared = context.prepare_api_context();
-        assert_eq!(prepared.estimated_tokens(), 3);
-        assert_eq!(prepared.messages().len(), 3);
+        assert!(prepared.estimated_tokens() <= 3);
+        assert_eq!(prepared.messages().len(), kept);
     }
 
     #[test]

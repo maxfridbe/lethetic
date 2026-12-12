@@ -134,6 +134,8 @@ pub(crate) fn apply_model_switch(
         &candidate,
     );
     app.context_manager
+        .set_compact_target_tokens(candidate.compact_target_tokens());
+    app.context_manager
         .set_input_token_budget(input_token_budget)
         .map_err(|error| format!("Model switch rejected: {error}"))?;
     app.max_tokens = input_token_budget;

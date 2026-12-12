@@ -583,6 +583,11 @@ pub struct Config {
     /// default 100) of the context window.
     #[serde(default)]
     pub compact_at_percent: Option<u32>,
+    /// When history passes the budget it is compacted once, down to this
+    /// percent of the context window (10-95, default 55), and then left
+    /// untouched until it reaches the budget again.
+    #[serde(default)]
+    pub compact_target_percent: Option<u32>,
     /// Approve every tool call without asking (trusted global config only;
     /// a project config cannot enable it). Default false.
     #[serde(default)]
@@ -847,6 +852,18 @@ impl Config {
             .map(|limits| limits.lethetic_input_budget_tokens)
             .unwrap_or(self.context_size);
         let percent = self.compact_at_percent.unwrap_or(100).clamp(10, 100) as usize;
+        (window / 100 * percent + window % 100 * percent / 100).max(1)
+    }
+
+    /// Low-water mark of history compaction: `compact_target_percent`
+    /// (default 55) of the context window. `ContextManager` keeps it below
+    /// the input budget.
+    pub fn compact_target_tokens(&self) -> usize {
+        let window = self
+            .active_context_limits()
+            .map(|limits| limits.lethetic_input_budget_tokens)
+            .unwrap_or(self.context_size);
+        let percent = self.compact_target_percent.unwrap_or(55).clamp(10, 95) as usize;
         (window / 100 * percent + window % 100 * percent / 100).max(1)
     }
 

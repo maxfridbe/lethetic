@@ -42,6 +42,7 @@ fn test_read_file_raw_context_update() {
         context_mode: None,
         watchers: Vec::new(),
         compact_at_percent: None,
+        compact_target_percent: None,
         auto_approve: false,
         auto_approve_deny: Vec::new(),
     };
@@ -106,6 +107,7 @@ fn test_write_file_context_update() {
         context_mode: None,
         watchers: Vec::new(),
         compact_at_percent: None,
+        compact_target_percent: None,
         auto_approve: false,
         auto_approve_deny: Vec::new(),
     };
@@ -166,6 +168,7 @@ fn test_tool_call_json_formatting() {
         context_mode: None,
         watchers: Vec::new(),
         compact_at_percent: None,
+        compact_target_percent: None,
         auto_approve: false,
         auto_approve_deny: Vec::new(),
     };
@@ -383,8 +386,12 @@ fn test_provider_native_content_counts_toward_trim_budget() {
 
     // This pushes the serialized native block over budget. The old content-only estimator kept it.
     ctx.add_message("user", &"y".repeat(120));
-    let messages = ctx.get_messages();
-    assert_eq!(messages.len(), 1);
+    let messages: Vec<_> = ctx
+        .get_messages()
+        .iter()
+        .filter(|m| m.role != "system")
+        .collect();
+    assert_eq!(messages.len(), 1, "only the compaction note may join it");
     assert_eq!(messages[0].role, "user");
 }
 
@@ -409,9 +416,13 @@ fn test_structured_tool_inputs_count_toward_trim_budget() {
     );
 
     // Adding its result crosses the budget, so trimming must remove the complete call/result unit.
+    // With no user turn to cut at, the call and its result stay together and
+    // the bulky input is elided instead.
     ctx.add_tool_message("call_1".to_string(), "run", "done");
+    let roles: Vec<&str> = ctx.get_messages().iter().map(|m| m.role.as_str()).collect();
+    assert!(roles.is_empty() || roles == ["assistant", "tool"], "{roles:?}");
     assert!(
-        ctx.get_messages().is_empty(),
+        ctx.prepare_api_context().estimated_tokens() <= 190,
         "large structured tool input must be budgeted when trimming the pair"
     );
 }
@@ -520,19 +531,22 @@ fn test_vercel_context_mode_formatting() {
 
     // Check API messages payload
     let api_msgs = ctx.get_messages_for_api();
-    assert_eq!(api_msgs.len(), 2); // 1 combined system message at 0, 1 user message
+    assert_eq!(api_msgs.len(), 3); // system, the user's message, trailing working context
     assert_eq!(api_msgs[0].role, lethetic::transport::Role::System);
     assert_eq!(api_msgs[1].role, lethetic::transport::Role::User);
 
     let system_content = api_msgs[0].content.text();
     let user_content = api_msgs[1].content.text();
-    // The stable system prompt stays in the system message; the file content
-    // (formatted in markdown) rides on the latest user message, before its text.
+    let working = api_msgs[2].content.text();
+    // The stable system prompt stays in the system message, the user's text is
+    // sent as typed, and the file (formatted in markdown) rides in a trailing
+    // working-context message.
     assert!(system_content.contains("You are a helpful assistant"));
     assert!(!system_content.contains("## File: foo.rs"));
-    assert!(user_content.contains("## File: foo.rs"));
-    assert!(user_content.contains("fn foo() {}"));
-    assert!(user_content.ends_with("Hello"));
+    assert_eq!(user_content, "Hello");
+    assert_eq!(api_msgs[2].role, lethetic::transport::Role::User);
+    assert!(working.contains("## File: foo.rs"));
+    assert!(working.contains("fn foo() {}"));
 }
 
 #[test]
@@ -677,7 +691,7 @@ fn failed_request_start_persistence_rolls_back_provisional_accounting() {
 }
 
 #[test]
-fn older_tool_outputs_are_shortened_and_blank_failed_turns_are_noted() {
+fn older_tool_outputs_are_shortened_only_by_compaction_and_blank_failed_turns_are_noted() {
     let mut ctx = ContextManager::new(200_000, Some("system".to_string()));
     ctx.add_message("user", "do the work");
     let long_output: String = (0..200).map(|i| format!("line {i}\n")).collect();
@@ -695,6 +709,11 @@ fn older_tool_outputs_are_shortened_and_blank_failed_turns_are_noted() {
     }
     ctx.add_message("assistant", "");
     ctx.add_message("user", "continue");
+    // Under budget nothing is rewritten: a request only ever extends the last one.
+    let unchanged = ctx.prepare_api_context().into_messages();
+    assert!(unchanged.iter().all(|m| !m.content.text().contains("omitted")));
+    // A compaction shortens all but the newest six results, once, in the transcript.
+    ctx.compact(1_000_000, 1_000_000);
     let messages = ctx.prepare_api_context().into_messages();
     let tools: Vec<String> = messages
         .iter()
@@ -718,7 +737,7 @@ fn older_tool_outputs_are_shortened_and_blank_failed_turns_are_noted() {
 }
 
 #[test]
-fn todo_list_rides_on_the_latest_user_message() {
+fn todo_list_rides_in_the_trailing_working_context() {
     let mut ctx = ContextManager::new(200_000, Some("system".to_string()));
     ctx.set_todo_summary(Some(
         "<todos>\n- [pending] (high) write main.rs\n</todos>".into(),
@@ -733,6 +752,8 @@ fn todo_list_rides_on_the_latest_user_message() {
         .map(|m| m.content.text())
         .collect();
     assert!(!users[0].contains("<todos>"));
-    assert!(users[1].contains("write main.rs") && users[1].ends_with("second"));
+    assert_eq!(users[1], "second");
+    assert!(users[2].contains("write main.rs"));
+    assert_eq!(users.len(), 3);
     assert!(!messages[0].content.text().contains("<todos>"));
 }
