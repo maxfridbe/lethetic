@@ -114,6 +114,8 @@ model_servers:
 
 `auto_approve: true` (default false; honored only in the trusted global config, never from a project config) approves tool calls without a prompt, except calls that match a built-in heuristic deny-list, which still ask: `sudo`/`rpm-ostree`/`dnf`, `systemctl`, destructive git (`reset --hard`, `clean`, `push`, `rebase`, ...), `podman`/`docker` state changes (`rm`, `rmi`, `system`, ... but not `run --rm`), `rm -r` with a target outside the project, disk tools, `kill`/`pkill`, recursive `chmod`/`chown`, `curl | sh`, any mention of `.ssh`, `.config`, `.bashrc`, `nextcuda`, `/etc/` etc., and file-writing tools aimed outside the project. `auto_approve_deny: [regex, ...]` adds your own patterns. This is a heuristic, not a sandbox; use isolation profiles for containment.
 
+`record_tokens: true` (default false) records every streamed delta, with its timestamp and kind, to the session's `tokens.jsonl` for the `playback` diagnostic (see "Diagnostic tools"). Lines are buffered and written at most every 2 s and once when the reply ends, never per token. While a reply streams, the whole session is checkpointed at most every 5 s.
+
 `compact_at_percent: 80` (10-100, default 100) is the history budget: when history reaches that percent of the context window (applies to `context_size` and `context_limits` budgets) it is compacted. `compact_target_percent: 55` (10-95, default 55; kept below 90% of the budget) is where a compaction brings it down to. Between the two marks nothing already sent is ever rewritten, so a local server with a prefix cache (nextcuda, llama.cpp) reuses the whole processed prompt and reads only the new tail; each compaction costs one full re-read, once per (budget - target) of growth.
 
 A compaction, in order: omits old images; shortens tool results older than the newest six to their first and last 20 lines (in the stored transcript, once); and, if history is still above the target, drops whole old turns (cut only at a user message, so a tool call is never separated from its result; the latest user turn is never dropped), leaving one system note `[lethetic compaction] N earlier messages were dropped ...`. A resumed session above the target is compacted once on load.
@@ -639,6 +641,6 @@ cargo test --test test_python_sandbox -- --ignored --nocapture --test-threads=1
 ### Diagnostic tools
 
 ```bash
-# Replay a session's token stream through the parser
+# Replay a session's token stream through the parser (needs `record_tokens: true`)
 cargo run --bin playback -- .lethetic/sessions/<session>/tokens.jsonl
 ```

@@ -687,6 +687,9 @@ impl App {
                 )?;
             self.session_creation_committed = true;
         }
+        if self.partial_assistant_checkpoint.is_some() {
+            self.last_partial_checkpoint_save = Some(std::time::Instant::now());
+        }
         self.needs_save = false;
         Ok(())
     }

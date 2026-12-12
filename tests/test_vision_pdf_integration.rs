@@ -45,6 +45,7 @@ async fn test_process_image_file_not_found() {
         compact_target_percent: None,
         auto_approve: false,
         auto_approve_deny: Vec::new(),
+        record_tokens: false,
     };
     let (tx, _) = tokio::sync::mpsc::unbounded_channel();
     let res = process_image::execute(
@@ -95,6 +96,7 @@ async fn test_process_pdf_image_invalid_page() {
         compact_target_percent: None,
         auto_approve: false,
         auto_approve_deny: Vec::new(),
+        record_tokens: false,
     };
     let (tx, _) = tokio::sync::mpsc::unbounded_channel();
     let res = process_pdf_image::execute(
@@ -327,6 +329,7 @@ fn test_tool_registration() {
         compact_target_percent: None,
         auto_approve: false,
         auto_approve_deny: Vec::new(),
+        record_tokens: false,
     };
     let tools = lethetic::tools::get_all_tools(&config);
     assert!(tools.iter().any(|t| t.function.name == "process_image"));

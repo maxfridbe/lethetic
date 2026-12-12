@@ -66,6 +66,9 @@ fn validate_provider_transcript_checkpoint(
     Ok(())
 }
 
+/// While a reply streams, the whole session is saved at most this often.
+pub const PARTIAL_CHECKPOINT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
+
 impl App {
     pub fn add_logical_turn_user_segment(&mut self, content: String) -> String {
         let logical_turn_id = next_logical_turn_id();
@@ -285,10 +288,9 @@ impl App {
 
     /// Record the streamed-so-far reply. The checkpoint is updated on every
     /// chunk, but written to disk at most every `PARTIAL_CHECKPOINT_INTERVAL`:
-    /// a full session save per chunk stalled the UI during long replies. The
-    /// periodic save and the end-of-reply commit persist the rest.
+    /// each save rewrites the whole session (several fsyncs) and holds the
+    /// session database lock. The end-of-reply commit persists the rest.
     pub fn persist_partial_assistant_checkpoint(&mut self, content: String) -> Result<(), String> {
-        const PARTIAL_CHECKPOINT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
         self.partial_assistant_checkpoint = Some(crate::context::Message {
             role: "assistant".to_string(),
             content,
@@ -305,6 +307,20 @@ impl App {
         }
         self.last_partial_checkpoint_save = Some(std::time::Instant::now());
         self.save_session_checked()
+    }
+
+    /// Whether the runtime loop's periodic save should run now. While a reply
+    /// streams, every chunk marks the session dirty, so saves follow the
+    /// partial-checkpoint cadence instead of the idle 2 s one.
+    pub fn periodic_save_due(&self, last_save: std::time::Instant) -> bool {
+        const IDLE_SAVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+        if !self.needs_save || last_save.elapsed() < IDLE_SAVE_INTERVAL {
+            return false;
+        }
+        self.partial_assistant_checkpoint.is_none()
+            || self
+                .last_partial_checkpoint_save
+                .is_none_or(|last| last.elapsed() >= PARTIAL_CHECKPOINT_INTERVAL)
     }
 
     /// Drops the partial reply of a failed request that is about to be sent

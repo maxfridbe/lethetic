@@ -596,6 +596,11 @@ pub struct Config {
     /// approval under `auto_approve`; added to the built-in deny-list.
     #[serde(default)]
     pub auto_approve_deny: Vec<String>,
+    /// Record every streamed delta to the session's `tokens.jsonl` (for the
+    /// `playback` diagnostic). Default false: it is buffered, but still costs a
+    /// database write every couple of seconds while streaming.
+    #[serde(default)]
+    pub record_tokens: bool,
 }
 
 impl Config {

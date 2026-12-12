@@ -33,6 +33,7 @@ fn test_read_file_feedback_logic() {
         compact_target_percent: None,
         auto_approve: false,
         auto_approve_deny: Vec::new(),
+        record_tokens: false,
     };
     let mut app = App::new(&config);
 

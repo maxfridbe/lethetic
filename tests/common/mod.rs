@@ -31,6 +31,7 @@ pub fn setup_mock_app() -> App {
         compact_target_percent: None,
         auto_approve: false,
         auto_approve_deny: Vec::new(),
+        record_tokens: false,
     };
     App::new(&config)
 }

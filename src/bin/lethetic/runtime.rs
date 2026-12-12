@@ -274,7 +274,7 @@ pub(crate) async fn run_actor(
             break;
         }
 
-        if context.app.needs_save && last_save.elapsed() >= Duration::from_secs(2) {
+        if context.app.periodic_save_due(last_save) {
             context.app.save_session();
             if let Some(runtime) = wfe_runtime.as_mut() {
                 runtime.record_operational(OperationalEvent::Save(if context.app.needs_save {

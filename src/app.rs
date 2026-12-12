@@ -35,6 +35,7 @@ pub(crate) use transcript::{
     reconcile_interrupted_tool_error_blocks,
 };
 
+pub use accounting::PARTIAL_CHECKPOINT_INTERVAL;
 pub(crate) use accounting::apply_accounting_totals_to_user_block;
 pub(crate) use session_state::{append_session_file, write_session_file};
 

@@ -683,6 +683,7 @@ pub async fn run_agent_accounted_with_runtime(
     let mut requests = Vec::new();
 
     let (tx, mut rx) = mpsc::unbounded_channel::<StreamEvent>();
+    let mut last_intermediate_checkpoint: Option<std::time::Instant> = None;
     let run_cancellation = cancellation.unwrap_or_default();
     let _cancel_on_drop = CancelOnDrop(run_cancellation.clone());
     let mut cancellation_token = run_cancellation.child_token();
@@ -705,7 +706,15 @@ pub async fn run_agent_accounted_with_runtime(
             Some(StreamEvent::Chunk(chunk)) => {
                 full_response.push_str(&chunk);
                 parser.parse_chunk(&chunk);
-                if let Some(hook) = &transcript_hook {
+                // Each checkpoint rewrites the whole durable session; per chunk it
+                // throttled streaming to the disk's fsync rate. The terminal
+                // request checkpoint stores the complete reply.
+                if let Some(hook) = &transcript_hook
+                    && last_intermediate_checkpoint.is_none_or(|last: std::time::Instant| {
+                        last.elapsed() >= crate::app::PARTIAL_CHECKPOINT_INTERVAL
+                    })
+                {
+                    last_intermediate_checkpoint = Some(std::time::Instant::now());
                     let mut checkpoint = context.get_messages().to_vec();
                     checkpoint.push(crate::context::Message {
                         role: "assistant".to_string(),
