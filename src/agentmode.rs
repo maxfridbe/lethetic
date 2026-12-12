@@ -58,8 +58,6 @@ struct Observed {
     session_id: String,
     busy_since_idle: bool,
     idle_since: Option<Instant>,
-    awaiting_approval: bool,
-    asking: bool,
     turn_text: String,
     last_text: String,
     state: &'static str,
@@ -71,8 +69,6 @@ impl Observed {
             session_id: String::new(),
             busy_since_idle: false,
             idle_since: None,
-            awaiting_approval: false,
-            asking: false,
             turn_text: String::new(),
             last_text: String::new(),
             state: "idle",
@@ -88,6 +84,10 @@ pub struct Snapshot {
     pub asking: bool,
     pub pending_tool: Option<String>,
     pub question: Option<String>,
+    /// Full command and rule of a pending approval.
+    pub command: Option<String>,
+    pub rule: Option<String>,
+    pub waiting_secs: Option<u64>,
     pub model: String,
 }
 
@@ -436,6 +436,9 @@ pub fn status_body(snapshot: &Snapshot) -> Value {
         "model": snapshot.model,
         "pending_tool": snapshot.pending_tool,
         "question": snapshot.question,
+        "command": snapshot.command,
+        "rule": snapshot.rule,
+        "waiting_secs": snapshot.waiting_secs,
     })
 }
 
@@ -504,7 +507,8 @@ pub fn observe_stream(ev: &crate::client::StreamEvent, model: &str) {
     }
 }
 
-/// Edge-detect approval / question / prompt_done from the actor state.
+/// Track the state and detect prompt_done. Approvals and questions are
+/// announced by [`crate::interaction_watch`].
 pub fn observe_state(s: &Snapshot) {
     if !active() {
         return;
@@ -520,14 +524,6 @@ pub fn observe_state(s: &Snapshot) {
     } else {
         "busy"
     };
-    if s.awaiting_approval && !obs.awaiting_approval {
-        event("approval_needed", json!({"tool": s.pending_tool}));
-    }
-    if s.asking && !obs.asking {
-        event("question", json!({"question": s.question}));
-    }
-    obs.awaiting_approval = s.awaiting_approval;
-    obs.asking = s.asking;
     if !s.fully_idle {
         obs.busy_since_idle = true;
         obs.idle_since = None;

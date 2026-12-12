@@ -185,7 +185,16 @@ pub struct App {
     pub python_setup: Option<PythonSetupDialog>,
     pub python_policy: PythonPolicyState,
     pub approval_policy_fingerprint: Option<String>,
-    pub tool_call_fingerprints: std::collections::HashMap<String, usize>,
+    /// Refuses calls that can only repeat a known result.
+    pub repeat_guard: crate::repeat_guard::RepeatGuard,
+    /// The next tool result is the guard's refusal, not a real result.
+    pub repeat_refused: bool,
+    pub interaction_watch: crate::interaction_watch::InteractionWatch,
+    /// A todo item became verified in the current tool batch; the next item
+    /// starts in a new session once the batch is done.
+    pub verified_step: Option<String>,
+    /// The turn was ended for a new session, which starts when all is idle.
+    pub pending_handoff: Option<String>,
     pub applied_edits: std::collections::HashSet<String>,
     pub show_model_switcher: bool,
     pub model_switcher_state: ListState,
@@ -452,7 +461,11 @@ impl App {
             python_setup: None,
             python_policy,
             approval_policy_fingerprint: None,
-            tool_call_fingerprints: std::collections::HashMap::new(),
+            repeat_guard: Default::default(),
+            repeat_refused: false,
+            interaction_watch: Default::default(),
+            verified_step: None,
+            pending_handoff: None,
             applied_edits: std::collections::HashSet::new(),
             show_model_switcher: false,
             model_switcher_state: ListState::default(),

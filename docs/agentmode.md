@@ -67,8 +67,11 @@ peer. All pipe I/O is on separate threads; the actor only does non-blocking hand
 | `tool_call` | `tool`, `args` (summary, secrets redacted) |
 | `tool_result` | `tool`, `bytes`, `is_error`, `excerpt` (errors only) |
 | `turn_end` | `stop_reason`, `completion_tokens`, `prompt_tokens`, `cached_tokens` (prompt tokens the server reused; 0 when it does not report them), `prefix_stable` (this request repeated the previous one's messages byte for byte; see `cache.jsonl` in docs/native-reference.md), `text` (reasoning stripped) |
-| `approval_needed` | `tool` |
-| `question` | `question` |
+| `approval_needed` | `tool`, `command` (in full), `rule` (why it needs approval), `waiting_secs` |
+| `approval_reminder` | the same, every `approval_reminder_secs` (default 300) while it waits |
+| `question`, `question_reminder` | `question`, `waiting_secs` |
+| `repeat_stopped` | `tool`, `command`, `refusals`: the model kept repeating a call whose result does not change; `prompt_done` follows |
+| `step_session` | `step`, `session_id`, `previous_session_id`: a step was verified and the next one goes on in a new session, within the same prompt (no `prompt_done` in between) |
 | `compaction` | `ok`, `detail` |
 | `error` | `message` |
 | `auto_continue` | `count`, `max`, `reason`, `text`: the turn stopped mid-task without a tool call (empty or announce-only reply, todos open); lethetic appended a `[lethetic auto-continue] (count/max)` user message and started another turn. No `prompt_done` in between |

@@ -6,29 +6,31 @@ use lethetic::agentmode::{self, AgentCommand, AgentCommandKind, Snapshot};
 use serde_json::json;
 
 use lethetic::app::AppEventOutcome;
+use lethetic::interaction_watch::Pending;
 use crate::context::RuntimeContext;
 
 pub(crate) fn snapshot(context: &RuntimeContext<'_>) -> Snapshot {
     let app = &*context.app;
-    let pending = app.pending_tool_call.as_ref();
+    let pending = app.pending_interaction();
+    let (command, rule, question) = match pending {
+        Some(Pending::Approval { command, rule, .. }) => (Some(command), Some(rule), None),
+        Some(Pending::Question { question, .. }) => (None, None, Some(question)),
+        None => (None, None, None),
+    };
     Snapshot {
         session_id: app.session_id.clone(),
-        fully_idle: app.is_fully_idle(),
+        // A step handoff is about to start the next prompt.
+        fully_idle: app.is_fully_idle() && app.pending_handoff.is_none(),
         awaiting_approval: app.show_approval_prompt && !app.is_asking_user,
         asking: app.is_asking_user,
-        pending_tool: pending.map(|call| call.function.name.clone()),
-        question: app
-            .is_asking_user
-            .then(|| {
-                pending.map(|c| {
-                    if c.function.name == "restate_task" {
-                        lethetic::tools::restate_task::format(&c.function.arguments)
-                    } else {
-                        c.function.arguments["question"].as_str().unwrap_or("").to_string()
-                    }
-                })
-            })
-            .flatten(),
+        pending_tool: app
+            .pending_tool_call
+            .as_ref()
+            .map(|call| call.function.name.clone()),
+        question,
+        command,
+        rule,
+        waiting_secs: app.interaction_watch.waiting().map(|wait| wait.as_secs()),
         model: context.config.model.clone(),
     }
 }

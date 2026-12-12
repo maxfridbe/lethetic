@@ -610,6 +610,28 @@ pub struct Config {
     /// Consecutive automatic continuations before giving up (default 3; 0 = off).
     #[serde(default)]
     pub auto_continue_max: Option<u32>,
+    /// When a todo item becomes `verified` and more items are open, go on in
+    /// a new session that starts from a short handoff instead of the whole
+    /// history. Default on. See [`crate::step_handoff`].
+    #[serde(default)]
+    pub fresh_session_per_step: Option<bool>,
+    /// Longest run of a todo item's check command, in seconds (default 1800).
+    #[serde(default)]
+    pub check_timeout_secs: Option<u64>,
+    /// Model for the `review_step` reviewer (default: the session's model).
+    #[serde(default)]
+    pub review_model: Option<String>,
+    /// Model server (its id) of `review_model`; default: the active server.
+    #[serde(default)]
+    pub review_server: Option<String>,
+    /// Seconds between reminders while a tool approval or a question waits
+    /// for an answer (default 300; 0 = no reminders).
+    #[serde(default)]
+    pub approval_reminder_secs: Option<u64>,
+    /// Set on the configuration of a reviewer: read-only tools and the
+    /// reviewer's system prompt. Not a user setting.
+    #[serde(skip)]
+    pub reviewer: bool,
 }
 
 impl Config {
@@ -631,6 +653,39 @@ impl Config {
     /// Consecutive automatic continuations allowed (`auto_continue_max`, default 3).
     pub fn auto_continue_limit(&self) -> u32 {
         self.auto_continue_max.unwrap_or(3)
+    }
+
+    /// Whether each verified step is followed by a new session (default on).
+    pub fn fresh_session_per_step(&self) -> bool {
+        self.fresh_session_per_step.unwrap_or(true)
+    }
+
+    pub fn check_timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.check_timeout_secs.unwrap_or(1800).max(1))
+    }
+
+    /// Time between approval reminders; `None` when they are switched off.
+    pub fn approval_reminder(&self) -> Option<std::time::Duration> {
+        match self.approval_reminder_secs.unwrap_or(300) {
+            0 => None,
+            secs => Some(std::time::Duration::from_secs(secs)),
+        }
+    }
+
+    /// This configuration for a `review_step` reviewer.
+    pub fn for_reviewer(&self) -> Result<Config, String> {
+        let mut config = self.clone();
+        config.reviewer = true;
+        config.tool_profile = ToolProfile::General;
+        match (&self.review_server, &self.review_model) {
+            (Some(server), model) => {
+                let model = model.clone().unwrap_or_else(|| self.model.clone());
+                config.activate_model(server, &model)?;
+            }
+            (None, Some(model)) => config.activate_current_model(model)?,
+            (None, None) => {}
+        }
+        Ok(config)
     }
 
     /// Load a config file, overlaying a sibling `config.local.yml` if present.

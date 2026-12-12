@@ -48,6 +48,12 @@ async fn test_process_image_file_not_found() {
         record_tokens: false,
         auto_continue: None,
         auto_continue_max: None,
+        fresh_session_per_step: None,
+        check_timeout_secs: None,
+        review_model: None,
+        review_server: None,
+        approval_reminder_secs: None,
+        reviewer: false,
     };
     let (tx, _) = tokio::sync::mpsc::unbounded_channel();
     let res = process_image::execute(
@@ -101,6 +107,12 @@ async fn test_process_pdf_image_invalid_page() {
         record_tokens: false,
         auto_continue: None,
         auto_continue_max: None,
+        fresh_session_per_step: None,
+        check_timeout_secs: None,
+        review_model: None,
+        review_server: None,
+        approval_reminder_secs: None,
+        reviewer: false,
     };
     let (tx, _) = tokio::sync::mpsc::unbounded_channel();
     let res = process_pdf_image::execute(
@@ -336,6 +348,12 @@ fn test_tool_registration() {
         record_tokens: false,
         auto_continue: None,
         auto_continue_max: None,
+        fresh_session_per_step: None,
+        check_timeout_secs: None,
+        review_model: None,
+        review_server: None,
+        approval_reminder_secs: None,
+        reviewer: false,
     };
     let tools = lethetic::tools::get_all_tools(&config);
     assert!(tools.iter().any(|t| t.function.name == "process_image"));

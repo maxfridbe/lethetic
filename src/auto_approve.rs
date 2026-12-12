@@ -76,6 +76,14 @@ pub fn needs_manual_approval(
             .and_then(Value::as_str)
             .map(str::to_string)
             .unwrap_or_else(|| arguments.to_string()),
+        // The harness runs these commands later, so they are screened now.
+        "todowrite" => arguments["todos"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|todo| todo["check"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
         _ => String::new(),
     };
     if !text.is_empty() {

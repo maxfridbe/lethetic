@@ -844,7 +844,10 @@ pub(crate) async fn handle_stream_event(
             is_error,
             provenance,
         } => {
-            if func_name == "todowrite" || func_name == "python" {
+            if matches!(
+                func_name.as_str(),
+                "todowrite" | "review_step" | "python" | "task"
+            ) {
                 context.app.refresh_todos();
             }
             let presentation_id = id.as_deref().unwrap_or("local_operation");
@@ -886,6 +889,7 @@ pub(crate) async fn handle_stream_event(
                     .unwrap_or(serde_json::json!({}));
                 let success = !presented.is_error;
                 let mut full_result = presented.context;
+                let raw_result = full_result.clone();
                 let ui_result = presented.ui;
 
                 let description = context
@@ -1021,43 +1025,18 @@ pub(crate) async fn handle_stream_event(
                     );
                 }
 
-                // Duplicate tool call detection: same (tool, key-args) called 2+ times for edit/replace_text, 3+ for others
+                // Duplicate tool call detection: the same call with the same result
+                // 2+ times in a row for edit/replace_text, 3+ for others.
                 {
-                    let path = tool_args["path"]
-                        .as_str()
-                        .or_else(|| tool_args["file_path"].as_str())
-                        .unwrap_or("");
-                    let fingerprint = match func_name.as_str() {
-                        "read_file" => format!("read_file:{}", path),
-                        "read_file_lines" => format!(
-                            "read_file_lines:{}:{}-{}",
-                            path,
-                            tool_args["start_line"].as_u64().unwrap_or(0),
-                            tool_args["end_line"].as_u64().unwrap_or(0)
-                        ),
-                        "search_text" => format!(
-                            "search_text:{}:{}",
-                            tool_args["pattern"].as_str().unwrap_or(""),
-                            path
-                        ),
-                        "run_shell_command" => format!(
-                            "run_shell_command:{}",
-                            tool_args["command"].as_str().unwrap_or("")
-                        ),
-                        other => format!(
-                            "{}:{}",
-                            other,
-                            serde_json::to_string(&tool_args).unwrap_or_default()
-                        ),
-                    };
-                    let count = {
-                        let c = context
-                            .app
-                            .tool_call_fingerprints
-                            .entry(fingerprint)
-                            .or_insert(0);
-                        *c += 1;
-                        *c
+                    let count = if std::mem::take(&mut context.app.repeat_refused) {
+                        0
+                    } else {
+                        context.app.repeat_guard.record(
+                            &func_name,
+                            &tool_args,
+                            &raw_result,
+                            presented.is_error,
+                        )
                     };
                     let dup_threshold = match func_name.as_str() {
                         "edit" | "replace_text" => 2,
@@ -1095,7 +1074,7 @@ pub(crate) async fn handle_stream_event(
                                 count
                             ),
                             other => format!(
-                                "You have called `{}` with identical parameters {} times. \
+                                "You have called `{}` with identical parameters {} times and received the same result. \
                      Try a different approach or a different tool.",
                                 other, count
                             ),
@@ -1153,6 +1132,20 @@ pub(crate) async fn handle_stream_event(
                             BlockType::Text,
                         );
                     }
+                    context.app.save_session();
+                    context.app.should_redraw = true;
+                } else if let Some(step) = crate::step_session::due(context) {
+                    // The next step starts in a new session once the run loop
+                    // sees that everything is idle.
+                    context.app.pending_handoff = Some(step);
+                    context.app.is_processing = false;
+                    context.app.tool_calls_processed_this_request = false;
+                    context.app.tool_call_dispatched = false;
+                    context.app.tool_call_pos = None;
+                    context.app.request_start_time = None;
+                    context.full_response_content.clear();
+                    context.app.parser.reset();
+                    context.app.settle_logical_turn();
                     context.app.save_session();
                     context.app.should_redraw = true;
                 } else {

@@ -858,7 +858,9 @@ pub(crate) async fn handle_app_event_outcome(
                 app.should_redraw = true;
                 return AppEventControl::ContinueRunLoop;
             }
-            if !prompt.starts_with(lethetic::background::NOTICE_PREFIX) {
+            if !prompt.starts_with(lethetic::background::NOTICE_PREFIX)
+                && !prompt.starts_with(lethetic::step_handoff::MESSAGE_PREFIX)
+            {
                 app.add_to_history(prompt.clone());
             }
             app.auto_continue.reset();
@@ -973,7 +975,9 @@ pub(crate) async fn handle_app_event_outcome(
                 app.context_manager.set_cwd(app.current_dir.clone());
                 app.context_manager.add_message("user", &prompt);
                 app.stop_reason = "Processing…".to_string();
-                app.tool_call_fingerprints.clear();
+                app.repeat_guard.clear();
+                app.verified_step = None;
+                app.pending_handoff = None;
                 app.applied_edits.clear();
                 app.is_processing = true;
                 app.tool_calls_processed_this_request = false;

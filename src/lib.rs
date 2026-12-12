@@ -31,6 +31,8 @@ pub mod headless;
 pub mod headless_session;
 pub mod icons;
 #[cfg(feature = "native")]
+pub mod interaction_watch;
+#[cfg(feature = "native")]
 pub mod images;
 pub mod llm_tokens;
 pub mod loop_detector;
@@ -52,6 +54,8 @@ pub mod python_setup;
 #[cfg(feature = "native")]
 pub mod remote_control;
 #[cfg(feature = "native")]
+pub mod repeat_guard;
+#[cfg(feature = "native")]
 pub mod saved_models;
 #[cfg(target_os = "linux")]
 #[cfg(feature = "native")]
@@ -60,6 +64,10 @@ pub mod session_store;
 pub mod skills;
 #[cfg(feature = "native")]
 pub mod status_summary;
+#[cfg(feature = "native")]
+pub mod step_handoff;
+#[cfg(feature = "native")]
+pub mod step_verify;
 pub mod storage;
 #[cfg(feature = "native")]
 pub mod system_prompt;

@@ -40,6 +40,12 @@ fn test_system_prompt_manager_lifecycle() {
         record_tokens: false,
         auto_continue: None,
         auto_continue_max: None,
+        fresh_session_per_step: None,
+        check_timeout_secs: None,
+        review_model: None,
+        review_server: None,
+        approval_reminder_secs: None,
+        reviewer: false,
     };
     let resolved = SystemPromptManager::resolve_prompt(template, "/mock/cwd", &config);
 

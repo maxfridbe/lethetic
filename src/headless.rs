@@ -140,6 +140,7 @@ struct ToolExecutionContext<'a> {
     session_directory: Option<&'a Path>,
     request_hook: &'a Option<RequestAccountingHook>,
     transcript_hook: &'a Option<TranscriptHook>,
+    repeat_guard: &'a mut crate::repeat_guard::RepeatGuard,
 }
 
 async fn execute_tool_calls(
@@ -160,6 +161,7 @@ async fn execute_tool_calls(
         session_directory,
         request_hook,
         transcript_hook,
+        repeat_guard,
     } = options;
 
     let ToolBatch {
@@ -311,6 +313,33 @@ async fn execute_tool_calls(
             }
             continue;
         }
+        if call.function.name != "python"
+            && let Some(refusal) =
+                repeat_guard.refuse(&call.function.name, &call.function.arguments)
+        {
+            let tool_event = ToolTranscriptEvent::new(&call, refusal.message.clone(), true);
+            context.add_tool_message_with_status(
+                call.id.clone(),
+                &call.function.name,
+                &refusal.message,
+                true,
+            );
+            if let Some(hook) = transcript_hook {
+                hook(
+                    context.get_messages(),
+                    TranscriptStage::Intermediate,
+                    None,
+                    std::slice::from_ref(&tool_event),
+                )?;
+            }
+            if refusal.stop {
+                return Err(format!(
+                    "stopped: the model keeps repeating the same {} call although its result does not change",
+                    call.function.name
+                ));
+            }
+            continue;
+        }
         if call.function.name == "python" {
             let audit_call_id = audit_call_id.expect("Python audit ID was initialized");
             let validation = tools::python::validate_arguments(&call.function.arguments);
@@ -374,6 +403,12 @@ async fn execute_tool_calls(
             .await
             .map_err(|error| format!("nested tool accounting forwarder failed: {error}"))?;
         let presented = tools::present_tool_execution_in(result_root, &call.id, execution);
+        repeat_guard.record(
+            &call.function.name,
+            &call.function.arguments,
+            &presented.context,
+            presented.is_error,
+        );
         let tool_event = ToolTranscriptEvent::new(&call, presented.ui, presented.is_error);
         *current_dir = presented.cwd;
         context.add_tool_message_with_status(
@@ -393,10 +428,12 @@ async fn execute_tool_calls(
     }
 
     context.set_cwd(current_dir.clone());
-    refresh_todo_summary(
-        context,
-        &[tool_runtime.workspace_root(), Path::new(current_dir)],
-    );
+    if !config.reviewer {
+        refresh_todo_summary(
+            context,
+            &[tool_runtime.workspace_root(), Path::new(current_dir)],
+        );
+    }
     Ok(())
 }
 
@@ -632,11 +669,14 @@ pub async fn run_agent_accounted_with_runtime(
     // Build a system prompt without task/ask_the_user so a sub-agent cannot
     // recursively spawn another sub-agent or pause for interactive input.
     let spm = SystemPromptManager::new();
-    let template = spm
-        .load_prompt("software_engineer")
-        .unwrap_or_else(|| crate::system_prompt::DEFAULT_PROMPT_TEMPLATE.to_string());
+    let template = if config.reviewer {
+        crate::step_verify::REVIEW_SYSTEM_PROMPT.to_string()
+    } else {
+        spm.load_prompt("software_engineer")
+            .unwrap_or_else(|| crate::system_prompt::DEFAULT_PROMPT_TEMPLATE.to_string())
+    };
     let tool_declarations =
-        tools::get_prompt_templates_excluding(config, &["task", "ask_the_user"]);
+        tools::get_prompt_templates_excluding(config, &["task", "ask_the_user", "review_step"]);
     let tool_call_format = format!(
         "{}\n{}",
         if config.active_connection_kind().uses_native_tools() {
@@ -653,7 +693,9 @@ pub async fn run_agent_accounted_with_runtime(
         .replace("[TOOLS_DEFINITIONS]", &tool_declarations)
         .replace("[CWD]", &cwd)
         .replace("[TOOL_CALL_FORMAT]", &tool_call_format);
-    if let Some(guidance) = crate::system_prompt::capability_guidance(config) {
+    if !config.reviewer
+        && let Some(guidance) = crate::system_prompt::capability_guidance(config)
+    {
         resolved.push_str("\n\n");
         resolved.push_str(&guidance);
     }
@@ -667,10 +709,12 @@ pub async fn run_agent_accounted_with_runtime(
         context.set_messages(initial_messages);
     }
     context.set_cwd(cwd.clone());
-    refresh_todo_summary(
-        &mut context,
-        &[tool_runtime.workspace_root(), Path::new(&cwd)],
-    );
+    if !config.reviewer {
+        refresh_todo_summary(
+            &mut context,
+            &[tool_runtime.workspace_root(), Path::new(&cwd)],
+        );
+    }
     if add_initial_user_message {
         context.add_message("user", &prompt);
         if let Some(hook) = &transcript_hook {
@@ -691,6 +735,7 @@ pub async fn run_agent_accounted_with_runtime(
     let mut pending_structured: Option<(Vec<ToolCall>, Option<Vec<serde_json::Value>>)> = None;
     let mut requests = Vec::new();
     let mut auto_continue = crate::auto_continue::Counter::default();
+    let mut repeat_guard = crate::repeat_guard::RepeatGuard::default();
 
     let (tx, mut rx) = mpsc::unbounded_channel::<StreamEvent>();
     let mut last_intermediate_checkpoint: Option<std::time::Instant> = None;
@@ -849,6 +894,7 @@ pub async fn run_agent_accounted_with_runtime(
                             session_directory: session_dir.as_deref().map(Path::new),
                             request_hook: &request_hook,
                             transcript_hook: &transcript_hook,
+                            repeat_guard: &mut repeat_guard,
                         },
                     )
                     .await?;
@@ -894,6 +940,7 @@ pub async fn run_agent_accounted_with_runtime(
                                 session_directory: session_dir.as_deref().map(Path::new),
                                 request_hook: &request_hook,
                                 transcript_hook: &transcript_hook,
+                                repeat_guard: &mut repeat_guard,
                             },
                         )
                         .await?;
@@ -1343,6 +1390,7 @@ mod tests {
                 session_directory: None,
                 request_hook: &None,
                 transcript_hook: &Some(transcript_hook),
+                repeat_guard: &mut Default::default(),
             },
         )
         .await
@@ -1424,6 +1472,7 @@ mod tests {
                 session_directory: None,
                 request_hook: &None,
                 transcript_hook: &None,
+                repeat_guard: &mut Default::default(),
             },
         )
         .await

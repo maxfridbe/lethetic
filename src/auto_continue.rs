@@ -279,6 +279,10 @@ mod tests {
                 content: "build".into(),
                 status: TodoStatus::Completed,
                 priority: TodoPriority::High,
+                check: None,
+                notes: None,
+                base: None,
+                evidence: None,
             }],
         };
         assert!(!has_open_todos(&done));

@@ -10,6 +10,7 @@ pub struct ModelToolContext<'a> {
 pub mod apply_patch;
 pub mod ask_the_user;
 pub mod restate_task;
+pub mod review_step;
 pub mod background_task;
 pub mod calculate;
 pub mod dotnet;
@@ -197,6 +198,9 @@ pub fn get_prompt_templates_excluding(config: &crate::config::Config, exclude: &
 pub use crate::tool_runtime::ToolSurface;
 
 pub const INTERNAL_TOOL_CALL_ID_KEY: &str = "__lethetic_canonical_tool_call_id";
+/// The task as the user confirmed or asked it, passed to `review_step` by the
+/// harness (the model's own summary would not be independent).
+pub const INTERNAL_TASK_KEY: &str = "__lethetic_task";
 
 fn general_tools(config: &crate::config::Config) -> Vec<Tool> {
     let active_parser = config.active_parser();
@@ -221,6 +225,7 @@ fn general_tools(config: &crate::config::Config) -> Vec<Tool> {
         get_pdf_text::get_definition(),
         summarize_content::get_definition(),
         todowrite::get_definition(),
+        review_step::get_definition(),
         repo_overview::get_definition(),
         lsp::get_definition(),
         task::get_definition(),
@@ -236,16 +241,23 @@ fn general_tools(config: &crate::config::Config) -> Vec<Tool> {
         tools.push(process_image::get_definition());
         tools.push(process_pdf_image::get_definition());
     }
+    if config.reviewer {
+        // Read-only, and without a plan of its own.
+        tools.retain(|tool| {
+            crate::step_verify::REVIEW_TOOLS.contains(&tool.function.name.as_str())
+        });
+        return tools;
+    }
     for tool in &mut tools {
         add_todo_reference(tool);
     }
     tools
 }
 
-/// Tools that name a todo item. `todowrite` creates the items, so it is
-/// the one tool that does not.
+/// Tools that name the todo item they serve. `todowrite` creates the items,
+/// and `review_step` names the item it reviews, which is finished.
 fn serves_todo(name: &str) -> bool {
-    name != "todowrite"
+    !matches!(name, "todowrite" | "review_step")
 }
 
 /// Add a required `todo_id` argument: every call says which plan item it
@@ -310,10 +322,7 @@ pub fn todo_reference_warning(
             "⚠ HARNESS WARNING: todo_id '{todo_id}' is not in the todo list ({known}). Add it with todowrite or use an existing id."
         )),
         Some(todo)
-            if matches!(
-                todo.status,
-                crate::todo_store::TodoStatus::Completed | crate::todo_store::TodoStatus::Cancelled
-            ) =>
+            if !todo.status.is_open() =>
         {
             Some(format!(
                 "⚠ HARNESS WARNING: todo_id '{todo_id}' is already {}. Reopen it or pick the item you are actually working on with todowrite.",
@@ -335,7 +344,11 @@ pub fn get_tools_for_surface(config: &crate::config::Config, surface: ToolSurfac
                 tools.retain(|tool| {
                     !matches!(
                         tool.function.name.as_str(),
-                        "task" | "ask_the_user" | "restate_task" | "background_task"
+                        "task"
+                            | "ask_the_user"
+                            | "restate_task"
+                            | "background_task"
+                            | "review_step"
                     )
                 });
             }
@@ -364,6 +377,7 @@ pub fn get_api_tools(
 
 pub fn is_tool_allowed(config: &crate::config::Config, surface: ToolSurface, name: &str) -> bool {
     if config.tool_profile == crate::config::ToolProfile::General
+        && !config.reviewer
         && matches!(name, "web_fetch" | "read_page")
     {
         return true;
@@ -445,6 +459,7 @@ pub fn get_ui_description(func_name: &str, arguments: &serde_json::Value) -> Str
         "get_pdf_text" => get_pdf_text::get_ui_description(arguments),
         "summarize_content" => summarize_content::get_ui_description(arguments),
         "todowrite" => todowrite::get_ui_description(arguments),
+        "review_step" => review_step::get_ui_description(arguments),
         "repo_overview" => repo_overview::get_ui_description(arguments),
         "lsp" => lsp::get_ui_description(arguments),
         "python" => python::get_ui_description(arguments),
@@ -527,6 +542,7 @@ pub fn execute_with_runtime_and_request_hook<'a>(
         )
         .await;
         if config.tool_profile == crate::config::ToolProfile::General
+            && !config.reviewer
             && !execution.output.starts_with("[Operation Cancelled")
             && let Some(warning) =
                 todo_reference_warning(func_name, arguments, runtime.workspace_root())
@@ -736,6 +752,18 @@ fn execute_dispatch<'a>(
                 )
                 .await;
             }
+            "review_step" => {
+                return review_step::execute_classified(
+                    arguments,
+                    cwd,
+                    cancellation_token,
+                    tx,
+                    client,
+                    config,
+                    request_hook.clone(),
+                )
+                .await;
+            }
             "fetch_url" => {
                 let url = arguments["url"].as_str().unwrap_or("");
                 let format = arguments["format"].as_str().unwrap_or("markdown");
@@ -882,7 +910,14 @@ fn execute_dispatch<'a>(
             }
             "todowrite" => {
                 let todos = &arguments["todos"];
-                return todowrite::execute_classified(todos, cwd, cancellation_token).await;
+                return todowrite::execute_classified(
+                    todos,
+                    cwd,
+                    cancellation_token,
+                    &tx,
+                    config.check_timeout(),
+                )
+                .await;
             }
             "repo_overview" => {
                 let path = arguments["path"].as_str().unwrap_or(".");
@@ -1106,6 +1141,12 @@ mod tests {
             record_tokens: false,
             auto_continue: None,
             auto_continue_max: None,
+            fresh_session_per_step: None,
+            check_timeout_secs: None,
+            review_model: None,
+            review_server: None,
+            approval_reminder_secs: None,
+            reviewer: false,
         };
         let tools = get_all_tools(&config);
         let shell = tools

@@ -98,10 +98,32 @@ impl App {
         self.set_todos(Default::default());
     }
 
+    /// What the user asked for in this session, in their words.
+    pub fn user_requests(&self) -> String {
+        crate::step_handoff::user_requests(
+            self.blocks
+                .iter()
+                .filter(|block| block.block_type == super::BlockType::User)
+                .map(|block| block.content.as_str()),
+        )
+    }
+
+    /// The task for a reviewer: the confirmed contract and the user's words.
+    pub fn task_statement(&self) -> String {
+        let requests = self.user_requests();
+        match crate::system_prompt::contract_section(&self.system_prompt) {
+            Some(contract) => format!("{contract}\n\nWhat the user said:\n{requests}"),
+            None => requests,
+        }
+    }
+
     /// Update the todo pane and the todo block sent with the latest message.
     pub fn set_todos(&mut self, snapshot: crate::todo_store::TodoSnapshot) {
         self.context_manager
             .set_todo_summary(render_todo_context(&snapshot));
+        if let Some(step) = crate::step_handoff::newly_verified(&self.todos, &snapshot) {
+            self.verified_step = Some(step);
+        }
         self.todos = snapshot;
     }
 
@@ -307,6 +329,11 @@ pub(crate) fn render_todo_context(snapshot: &crate::todo_store::TodoSnapshot) ->
             todo.priority.as_str(),
             todo.content
         ));
+        if todo.status.is_open()
+            && let Some(check) = &todo.check
+        {
+            text.push_str(&format!("  check: {check}\n"));
+        }
     }
     if snapshot.todos.len() > MAX_ITEMS {
         text.push_str(&format!("- … {} more\n", snapshot.todos.len() - MAX_ITEMS));
@@ -356,6 +383,7 @@ pub fn tool_use_summary(counts: &std::collections::BTreeMap<String, u64>) -> Opt
             "todowrite" => ("todo update", "todo updates"),
             "fetch_url" | "web_fetch" | "read_page" | "web_search" => ("web fetch", "web fetches"),
             "task" => ("sub-agent", "sub-agents"),
+            "review_step" => ("step review", "step reviews"),
             "python" => ("python cell", "python cells"),
             "background_task" => ("background task call", "background task calls"),
             "skill" => ("skill load", "skill loads"),
@@ -460,6 +488,10 @@ mod timing_tests {
                 content: "Fix normal binding".to_string(),
                 status: TodoStatus::InProgress,
                 priority: TodoPriority::High,
+                check: None,
+                notes: None,
+                base: None,
+                evidence: None,
             }],
         };
         let block = super::render_todo_context(&snapshot).unwrap();

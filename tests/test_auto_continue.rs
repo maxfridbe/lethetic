@@ -103,6 +103,10 @@ fn workspace(status: TodoStatus) -> tempfile::TempDir {
             content: "wire the decode path".to_string(),
             status,
             priority: TodoPriority::High,
+            check: None,
+            notes: None,
+            base: None,
+            evidence: None,
         }])
         .unwrap();
     dir

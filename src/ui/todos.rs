@@ -16,7 +16,7 @@ pub(super) fn render(f: &mut ratatui::Frame, app: &App, area: Rect) {
     let todos = &app.todos.todos;
     let active = todos
         .iter()
-        .filter(|todo| matches!(todo.status, TodoStatus::Pending | TodoStatus::InProgress))
+        .filter(|todo| todo.status.is_open())
         .count();
     let mut lines: Vec<Line> = Vec::new();
     if todos.is_empty() {
@@ -38,6 +38,12 @@ pub(super) fn render(f: &mut ratatui::Frame, app: &App, area: Rect) {
                 "[x]",
                 Style::default()
                     .fg(theme.system_fg)
+                    .add_modifier(Modifier::CROSSED_OUT),
+            ),
+            TodoStatus::Verified => (
+                "[✔]",
+                Style::default()
+                    .fg(theme.success_fg)
                     .add_modifier(Modifier::CROSSED_OUT),
             ),
             TodoStatus::Cancelled => (
@@ -90,18 +96,30 @@ mod tests {
                     content: "write the kernel".into(),
                     status: TodoStatus::InProgress,
                     priority: TodoPriority::High,
+                    check: None,
+                    notes: None,
+                    base: None,
+                    evidence: None,
                 },
                 TodoItem {
                     id: None,
                     content: "add tests".into(),
                     status: TodoStatus::Pending,
                     priority: TodoPriority::Medium,
+                    check: None,
+                    notes: None,
+                    base: None,
+                    evidence: None,
                 },
                 TodoItem {
                     id: None,
                     content: "scaffold crate".into(),
                     status: TodoStatus::Completed,
                     priority: TodoPriority::Low,
+                    check: None,
+                    notes: None,
+                    base: None,
+                    evidence: None,
                 },
             ],
         };

@@ -1,5 +1,7 @@
 use super::icons;
-use crate::todo_store::{TodoPriority, TodoStatus, TodoStore};
+use crate::client::StreamEvent;
+use crate::step_verify;
+use crate::todo_store::{TodoItem, TodoPriority, TodoSnapshot, TodoStatus, TodoStore};
 use crate::tools::{FunctionDefinition, Tool, ToolExecution};
 use serde_json::json;
 use std::path::Path;
@@ -9,7 +11,7 @@ pub fn get_definition() -> Tool {
         tool_type: "function".to_string(),
         function: FunctionDefinition {
             name: "todowrite".to_string(),
-            description: "Update the task todo list. Replaces the entire list with the provided todos. Use this to track your work: create tasks at the start, update status as you go, mark done when complete. Read back the current list by calling with the same todos.".to_string(),
+            description: "Update the task todo list. Replaces the entire list with the provided todos. Use this to track your work: create tasks at the start, update status as you go, mark done when complete. Give every item you can a `check` command: when you mark the item completed the harness runs it, and the item becomes `verified` on exit 0 or goes back to in_progress with the output. Read back the current list by calling with the same todos.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -30,12 +32,20 @@ pub fn get_definition() -> Tool {
                                 "status": {
                                     "type": "string",
                                     "enum": ["pending", "in_progress", "completed", "cancelled"],
-                                    "description": "Current status"
+                                    "description": "Current status. Only the harness sets `verified`; keep sending such items as completed."
                                 },
                                 "priority": {
                                     "type": "string",
                                     "enum": ["high", "medium", "low"],
                                     "description": "Task priority"
+                                },
+                                "check": {
+                                    "type": "string",
+                                    "description": "Shell command that exits 0 only when this item is really done (a build, a test, a script that tests the behaviour). Set it while planning; it cannot be changed once the item is in_progress."
+                                },
+                                "notes": {
+                                    "type": "string",
+                                    "description": "Set when you finish the item: decisions made, files changed, pitfalls; what the next steps need to know. Later steps may run in a new session that sees only this."
                                 }
                             },
                             "required": ["id", "content", "status", "priority"]
@@ -65,15 +75,24 @@ pub fn get_ui_description(arguments: &serde_json::Value) -> String {
 }
 
 pub async fn execute(todos: &serde_json::Value, cwd: &str) -> String {
-    execute_classified(todos, cwd, tokio_util::sync::CancellationToken::new())
-        .await
-        .output
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    execute_classified(
+        todos,
+        cwd,
+        tokio_util::sync::CancellationToken::new(),
+        &tx,
+        std::time::Duration::from_secs(60),
+    )
+    .await
+    .output
 }
 
 pub(super) async fn execute_classified(
     todos: &serde_json::Value,
     cwd: &str,
     cancellation_token: tokio_util::sync::CancellationToken,
+    tx: &tokio::sync::mpsc::UnboundedSender<StreamEvent>,
+    check_timeout: std::time::Duration,
 ) -> ToolExecution {
     if cancellation_token.is_cancelled() {
         return ToolExecution::error("[Operation Cancelled by User]", cwd);
@@ -99,6 +118,21 @@ pub(super) async fn execute_classified(
             todos[index].id = Some(format!("t{next}"));
         }
     }
+    if let Some(todo) = todos.iter().find(|todo| {
+        todo.check
+            .as_deref()
+            .is_some_and(step_verify::check_is_vacuous)
+    }) {
+        return ToolExecution::error(
+            format!(
+                "ERROR: the check of '{}' always succeeds, so it proves nothing. Give a command that fails when the item is not done, or leave the check out and use review_step.",
+                todo.id.as_deref().unwrap_or("?")
+            ),
+            cwd,
+        );
+    }
+    let asked = todos.clone();
+    let base = step_verify::head_commit(cwd).await;
     let store = match TodoStore::open(Path::new(cwd)) {
         Ok(store) => store,
         Err(error) => {
@@ -108,7 +142,7 @@ pub(super) async fn execute_classified(
     if cancellation_token.is_cancelled() {
         return ToolExecution::error("[Operation Cancelled by User]", cwd);
     }
-    let snapshot = match store.replace_current(todos) {
+    let mut snapshot = match store.replace_current_from(todos, base.as_deref()) {
         Ok(snapshot) => snapshot,
         Err(error) => {
             return ToolExecution::error(
@@ -118,14 +152,57 @@ pub(super) async fn execute_classified(
         }
     };
 
+    let mut reports = kept_against_request(&asked, &snapshot);
+    // Run the checks of the items that are now claimed to be done.
+    let claimed: Vec<TodoItem> = snapshot
+        .todos
+        .iter()
+        .filter(|item| item.status == TodoStatus::Completed && item.check.is_some())
+        .cloned()
+        .collect();
+    let mut failed = false;
+    for item in claimed {
+        let check = item.check.as_deref().unwrap_or_default();
+        let id = item.id.as_deref().unwrap_or("?");
+        let outcome =
+            step_verify::run_check(check, cwd, check_timeout, &cancellation_token, tx).await;
+        failed |= !outcome.passed;
+        match store.record_verification(
+            &item,
+            outcome.passed,
+            &format!("check passed: {check}"),
+        ) {
+            Ok(updated) => snapshot = updated,
+            Err(error) => {
+                return ToolExecution::error(
+                    format!("ERROR: Could not record the check of '{id}': {error}"),
+                    cwd,
+                );
+            }
+        }
+        reports.push(if outcome.passed {
+            format!("CHECK PASSED for '{id}': {check}\nThe item is verified.")
+        } else {
+            format!(
+                "CHECK FAILED for '{id}': {check}\n{}\nThe item is NOT done and is in_progress again. Fix the cause, then mark it completed to run the check again. If the check itself is wrong, use ask_the_user.",
+                outcome.report
+            )
+        });
+    }
+
     let mut output = format!(
         "Todo list updated ({} tasks, revision {}):\n\n",
         snapshot.todos.len(),
         snapshot.revision
     );
+    let mut unproven = Vec::new();
     for item in snapshot.todos {
+        if item.status == TodoStatus::Completed {
+            unproven.extend(item.id.clone());
+        }
         let status_icon = match item.status {
-            TodoStatus::Completed => "✓",
+            TodoStatus::Verified => "✔ verified",
+            TodoStatus::Completed => "✓ completed, not verified",
             TodoStatus::InProgress => "→",
             TodoStatus::Cancelled => "✗",
             TodoStatus::Pending => "○",
@@ -138,11 +215,93 @@ pub(super) async fn execute_classified(
         let id = item.id.map(|id| format!(" ({id})")).unwrap_or_default();
         output.push_str(&format!("{status_icon} {priority} {}{id}\n", item.content));
     }
+    for report in reports {
+        output.push_str(&format!("\n{report}\n"));
+    }
+    if !unproven.is_empty() {
+        output.push_str(&format!(
+            "\nCompleted without proof: {}. Call review_step with the item's id to have it reviewed and verified.\n",
+            unproven.join(", ")
+        ));
+    }
+    if failed {
+        return ToolExecution::error(output, cwd);
+    }
     ToolExecution::success(output, cwd)
+}
+
+/// Tells the model where the store's rules overrode its list.
+fn kept_against_request(asked: &[TodoItem], stored: &TodoSnapshot) -> Vec<String> {
+    let mut notes = Vec::new();
+    for item in &stored.todos {
+        let id = item.id.as_deref().unwrap_or("?");
+        match asked.iter().find(|asked| asked.id == item.id) {
+            None => notes.push(format!(
+                "'{id}' was kept: it has a check and is not finished. Finish it, or resend it as cancelled."
+            )),
+            Some(asked)
+                if asked
+                    .check
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|check| !check.is_empty() && Some(check) != item.check.as_deref()) =>
+            {
+                notes.push(format!(
+                    "The check of '{id}' was NOT changed: work on it has started. It stays: {}",
+                    item.check.as_deref().unwrap_or("(none)")
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+    notes
 }
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn completing_an_item_runs_its_check() {
+        let dir = tempdir().unwrap();
+        let cwd = dir.path().to_str().unwrap();
+        let list = |status: &str| {
+            json!([
+                {"id": "a", "content": "make it", "status": status, "priority": "high", "check": "test -f made"},
+                {"id": "b", "content": "next", "status": "pending", "priority": "low"}
+            ])
+        };
+        let status = || {
+            TodoStore::open(dir.path()).unwrap().get().unwrap().todos[0].status
+        };
+        execute(&list("in_progress"), cwd).await;
+        let failed = execute(&list("completed"), cwd).await;
+        assert!(failed.contains("CHECK FAILED for 'a'") && failed.contains("EXIT_CODE: 1"), "{failed}");
+        assert_eq!(status(), TodoStatus::InProgress);
+
+        let mut weaker = list("completed");
+        weaker[0]["check"] = json!("test -d .");
+        let refused = execute(&weaker, cwd).await;
+        assert!(refused.contains("was NOT changed") && refused.contains("CHECK FAILED"), "{refused}");
+
+        fs::write(dir.path().join("made"), "x").unwrap();
+        let passed = execute(&list("completed"), cwd).await;
+        assert!(passed.contains("CHECK PASSED for 'a'") && passed.contains("✔ verified"), "{passed}");
+        assert_eq!(status(), TodoStatus::Verified);
+        // Verified once: sending the list again does not run the check again.
+        fs::remove_file(dir.path().join("made")).unwrap();
+        assert!(!execute(&list("completed"), cwd).await.contains("CHECK"));
+        assert_eq!(status(), TodoStatus::Verified);
+    }
+
+    #[tokio::test]
+    async fn empty_proof_is_refused_and_missing_proof_is_named() {
+        let dir = tempdir().unwrap();
+        let cwd = dir.path().to_str().unwrap();
+        let vacuous = execute(&json!([{"id": "a", "content": "x", "status": "pending", "priority": "low", "check": "true"}]), cwd).await;
+        assert!(vacuous.starts_with("ERROR") && vacuous.contains("proves nothing"));
+        let unproven = execute(&json!([{"id": "a", "content": "x", "status": "completed", "priority": "low"}]), cwd).await;
+        assert!(unproven.contains("Completed without proof: a"), "{unproven}");
+    }
+
     use super::*;
     use std::fs;
     use tempfile::tempdir;
@@ -199,6 +358,8 @@ mod tests {
             &json!([{"content": "never written", "status": "pending", "priority": "low"}]),
             dir.path().to_str().unwrap(),
             token,
+            &tokio::sync::mpsc::unbounded_channel().0,
+            std::time::Duration::from_secs(60),
         )
         .await;
 

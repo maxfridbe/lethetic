@@ -208,6 +208,14 @@ pub(crate) async fn run_actor(
     }
 
     loop {
+        let pending = context.app.pending_interaction();
+        if let Some((event, body)) = context.app.interaction_watch.observe(
+            pending.as_ref(),
+            std::time::Instant::now(),
+            context.config.approval_reminder(),
+        ) {
+            lethetic::interaction_watch::announce(event, body);
+        }
         #[cfg(unix)]
         if lethetic::agentmode::active() {
             lethetic::agentmode::observe_state(&crate::agent_commands::snapshot(&context));
@@ -301,6 +309,13 @@ pub(crate) async fn run_actor(
                 .context_manager
                 .set_background_summary(lethetic::background::context_summary());
             context.app.should_redraw = true;
+            wfe_dirty = true;
+        }
+        if context.accepts_new_work()
+            && context.app.is_fully_idle()
+            && let Some(step) = context.app.pending_handoff.take()
+        {
+            crate::step_session::start(&mut context, &step).await;
             wfe_dirty = true;
         }
         if context.accepts_new_work() && context.app.is_fully_idle() {

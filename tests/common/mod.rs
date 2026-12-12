@@ -34,6 +34,12 @@ pub fn setup_mock_app() -> App {
         record_tokens: false,
         auto_continue: None,
         auto_continue_max: None,
+        fresh_session_per_step: None,
+        check_timeout_secs: None,
+        review_model: None,
+        review_server: None,
+        approval_reminder_secs: None,
+        reviewer: false,
     };
     App::new(&config)
 }

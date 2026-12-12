@@ -118,6 +118,20 @@ model_servers:
 
 `auto_continue: true|false` (default: on when `auto_approve` is on or lethetic runs with `--agentmode`, off otherwise) and `auto_continue_max: 3` (default 3; 0 turns it off) handle a model that stops mid-task: a turn ends with no tool call, a pending or in-progress todo is still open, and the visible reply (thinking excluded) is empty, ends with `:` or `…`/`...`, or is short (<= 400 characters) with a sentence starting "Let me", "Now I'll", "Next,", "Continuing", "Now rebuild", "I'll now", "Running", "Rebuilding", "Proceeding" and similar. lethetic then appends one user message starting with `[lethetic auto-continue] (n/max)` ("You stopped without calling a tool. Continue with the next step now by calling the appropriate tool. If you are finished, give the final answer in the required format.") and asks again. It never continues a reply that ends with `?`, a final answer containing `Changed:`/`Verified:`, a turn with any tool call (including `ask_the_user`/`restate_task`), or a turn the user cancelled. A reply cut off by the loop detector is continued too (open todos, same limit), with a message telling the model not to repeat its plan. A turn with tool calls and every new user prompt reset the count; after `auto_continue_max` continuations in a row lethetic stops normally and says so (TUI stop reason, a transcript line, and the `auto_continue_gave_up` event). The message is only appended (the announcement stays as the model sent it), so the prompt cache keeps the whole history. Both the TUI/agentmode loop and headless runs (`--command`, sub-agents) use it; headless runs have no agentmode, so there it is on only with `auto_approve` or `auto_continue: true`.
 
+### Verified steps
+
+A todo item can carry a `check`: a shell command that exits 0 only when the item is done. When the model marks the item `completed`, lethetic runs the check itself (in the working directory, at most `check_timeout_secs`, default 1800). On exit 0 the item becomes `verified`; otherwise it goes back to `in_progress` and the model gets the output. `completed` without a check stays what it is: a claim.
+
+Rules the model cannot get around through `todowrite`: only lethetic sets `verified`; a check is fixed once work on its item has started (also when the item is moved back to pending); an unfinished item with a check can be cancelled but not left out; a check that always succeeds (`true`, `... || true`, a plain `echo`) is refused. Checks are screened by `auto_approve_deny` like shell commands. What this does not cover: a model that edits the script its check runs. That is the reviewer's job.
+
+`review_step(todo_id)` gives a started or completed item to an independent reviewer: a separate agent with read-only tools (read, list, search) that sees the confirmed contract, what the user said, the item with its notes, the check output and the diff since the item was started, but not the conversation. Its last line decides: `VERDICT: PASS` makes the item `verified`, `VERDICT: FAIL` reopens it with the findings, no verdict leaves it unverified. A failing check is reported without asking the reviewer. `review_model: ID` (and `review_server: ID`, a configured model server) selects another model; default is the session's own.
+
+`fresh_session_per_step: true|false` (default true): when an item becomes `verified` and others are open, the next one starts in a new session. Its first message starts with `[lethetic step handoff]` and holds the user's messages, the finished items with proof and `notes`, the files changed and the next item. The system prompt with the confirmed contract is unchanged, so the server's prompt cache still covers it. The old session is saved and can be resumed. It is skipped while a background task runs. If the new session cannot be created, work goes on in the old one.
+
+### Repeated calls
+
+When the same tool call (ignoring `description`, `tool_call_id`, `todo_id`) returned the same result three times in a row and nothing has happened since that could change it (a successful edit, or a command with a new result), the next one is not run: the model gets the known result and is told so. Durations in the output are ignored when comparing. After three refusals with no other tool run in between, the turn ends and `repeat_stopped` is sent. Never refused: `background_task`, commands containing `sleep`, `wait` or `watch`, and calls whose last run is over 2 minutes ago. A new user prompt starts the count again. Sub-agents and `--command` runs follow the same rule; there a stop is an error.
+
 `compact_at_percent: 80` (10-100, default 100) is the history budget: when history reaches that percent of the context window (applies to `context_size` and `context_limits` budgets) it is compacted. `compact_target_percent: 55` (10-95, default 55; kept below 90% of the budget) is where a compaction brings it down to. Between the two marks nothing already sent is ever rewritten, so a local server with a prefix cache (nextcuda, llama.cpp) reuses the whole processed prompt and reads only the new tail; each compaction costs one full re-read, once per (budget - target) of growth.
 
 A compaction, in order: omits old images; shortens tool results older than the newest six to their first and last 20 lines (in the stored transcript, once); and, if history is still above the target, drops whole old turns (cut only at a user message, so a tool call is never separated from its result; the latest user turn is never dropped), leaving one system note `[lethetic compaction] N earlier messages were dropped ...`. A resumed session above the target is compacted once on load.
@@ -196,7 +210,7 @@ them because a watcher runs a command.
 ```yaml
 watchers:
   - name: bus
-    events: [turn_start, turn_end, tool_call, tool_result, error]  # omit for all (also: auto_continue, auto_continue_gave_up)
+    events: [turn_start, turn_end, tool_call, tool_result, error]  # omit for all (also: auto_continue, auto_continue_gave_up, approval_needed, approval_reminder, question, question_reminder, repeat_stopped, step_session)
     command: ["~/.config/lethetic/watchers/bus.sh"]               # argv, no shell
     timeout_secs: 10                                               # default 10
 ```
@@ -213,11 +227,16 @@ Each event is written as one JSON line to the command's stdin, for example
 | `error` | `message` (truncated) |
 | `auto_continue` | `count`, `max`, `reason` (`unfinished_stop`, `intent_text` or `loop_cut`), `text` (the reply that stopped, ~300 chars): an automatic follow-up was sent |
 | `auto_continue_gave_up` | `count`, `max`, `reason`, `text`: still no tool call after `max` follow-ups; the prompt ends normally |
+| `approval_needed` | `tool`, `command` (in full, not redacted; the arguments for other tools), `rule` (why it was not approved automatically), `waiting_secs` |
+| `approval_reminder` | the same, every `approval_reminder_secs` (default 300; 0 = off) until it is answered |
+| `question`, `question_reminder` | `question`, `waiting_secs` |
+| `repeat_stopped` | `tool`, `command`, `refusals`: the turn was ended because the model kept repeating one call |
+| `step_session` | `step` (verified item), `session_id`, `previous_session_id` |
 
 Delivery never blocks lethetic: each watcher has its own bounded queue and worker
 thread, events are dropped when the queue is full, a command running longer than
 `timeout_secs` is killed, and failures are ignored. Streaming tokens are not
-emitted individually. `approval_needed` is not implemented yet.
+emitted individually.
 
 ## Python-only Mode
 

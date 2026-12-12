@@ -36,6 +36,12 @@ pub const EVENT_NAMES: &[&str] = &[
     "error",
     "auto_continue",
     "auto_continue_gave_up",
+    "approval_needed",
+    "approval_reminder",
+    "question",
+    "question_reminder",
+    "repeat_stopped",
+    "step_session",
 ];
 const QUEUE_DEPTH: usize = 64;
 const DEFAULT_TIMEOUT_SECS: u64 = 10;

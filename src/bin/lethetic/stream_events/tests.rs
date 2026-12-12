@@ -998,6 +998,10 @@ async fn announce_only_stop_auto_continues_until_the_limit_then_stops() {
             content: "web photos".to_string(),
             status: lethetic::todo_store::TodoStatus::InProgress,
             priority: lethetic::todo_store::TodoPriority::High,
+            check: None,
+            notes: None,
+            base: None,
+            evidence: None,
         }],
     });
     let (tx, _rx) = mpsc::unbounded_channel();
@@ -1043,6 +1047,10 @@ async fn a_final_answer_or_a_question_is_not_auto_continued() {
             content: "a".to_string(),
             status: lethetic::todo_store::TodoStatus::Pending,
             priority: lethetic::todo_store::TodoPriority::High,
+            check: None,
+            notes: None,
+            base: None,
+            evidence: None,
         }],
     });
     let (tx, _rx) = mpsc::unbounded_channel();
@@ -1077,6 +1085,10 @@ async fn a_loop_cut_auto_continues_unless_the_user_stopped() {
                 content: "a".to_string(),
                 status: lethetic::todo_store::TodoStatus::InProgress,
                 priority: lethetic::todo_store::TodoPriority::High,
+                check: None,
+                notes: None,
+                base: None,
+                evidence: None,
             }],
         });
         let (tx, _rx) = mpsc::unbounded_channel();
@@ -1102,4 +1114,141 @@ async fn a_loop_cut_auto_continues_unless_the_user_stopped() {
             assert!(context.app.active_logical_turn_id.is_none());
         }
     }
+}
+
+fn shell_call(number: usize) -> lethetic::context::ToolCall {
+    lethetic::context::ToolCall {
+        id: format!("call-{number}"),
+        provider_id: None,
+        function: lethetic::context::FunctionCall {
+            name: "run_shell_command".to_string(),
+            arguments: serde_json::json!({"command": "make", "description": format!("try {number}"),
+                "tool_call_id": format!("call-{number}"), "todo_id": "a"}),
+        },
+    }
+}
+
+/// The same call with the same result runs three times; then it is refused,
+/// and a model that does not stop trying ends its turn.
+#[tokio::test]
+async fn a_repeated_call_is_refused_and_then_stops_the_turn() {
+    let mut config = Config {
+        context_size: 100_000,
+        auto_approve: true,
+        ..Default::default()
+    };
+    let mut app = processing_app(&config);
+    for number in 0..3 {
+        app.repeat_guard.record(
+            "run_shell_command",
+            &shell_call(number).function.arguments,
+            "error A",
+            false,
+        );
+    }
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut context = RuntimeContext::new(&mut app, &mut config, tx.clone(), RuntimeMode::Interactive);
+    for number in 3..6 {
+        context.app.is_processing = true;
+        let outcome = handle_tool_call_with_provider(
+            context.app,
+            vec![shell_call(number)],
+            lethetic::app::ToolCallPresentation {
+                pos: 0,
+                full_response_content: "",
+                is_native: true,
+                provider_content: None,
+            },
+            tx.clone(),
+            &mut context.cancellation_token,
+        );
+        assert!(!matches!(outcome, AppEventOutcome::ToolApproved(..)), "it ran");
+        let refusal = std::iter::from_fn(|| rx.try_recv().ok())
+            .find(|event| matches!(event, StreamEvent::ToolResult { .. }));
+        if number < 5 {
+            let StreamEvent::ToolResult { result, is_error, .. } = refusal.as_ref().unwrap() else {
+                unreachable!()
+            };
+            assert!(*is_error && result.contains("NOT RUN") && result.contains("error A"));
+            handle_stream_event(&mut context, refusal.unwrap()).await;
+        } else {
+            assert!(refusal.is_none());
+        }
+    }
+    assert!(!context.app.is_processing && context.app.pending_tool_call.is_none());
+    assert!(context.app.stop_reason.contains("keeps repeating"), "{}", context.app.stop_reason);
+    // Every call still has a result, so the transcript stays valid.
+    let last = context.app.context_manager.get_messages().last().unwrap().clone();
+    assert!(last.role == "tool" && last.content.contains("NOT RUN"), "{}", last.role);
+}
+
+/// A verified step ends the turn for a new session when work is left and the
+/// setting is on; otherwise the turn goes on.
+#[tokio::test]
+async fn a_verified_step_hands_over_only_when_work_is_left_and_the_setting_is_on() {
+    use lethetic::todo_store::{TodoItem, TodoPriority, TodoSnapshot, TodoStatus};
+    for (setting, next, expected) in [
+        (None, TodoStatus::Pending, true),
+        (Some(false), TodoStatus::Pending, false),
+        (None, TodoStatus::Verified, false),
+    ] {
+        let mut config = Config {
+            context_size: 100_000,
+            fresh_session_per_step: setting,
+            ..Default::default()
+        };
+        let mut app = processing_app(&config);
+        let list = |status| TodoSnapshot {
+            revision: 1,
+            todos: vec![
+                TodoItem::new("a", "a", status, TodoPriority::High),
+                TodoItem::new("b", "b", next, TodoPriority::High),
+            ],
+        };
+        app.set_todos(list(TodoStatus::InProgress));
+        app.set_todos(list(TodoStatus::Verified));
+        app.pending_tool_call = Some(shell_call(1));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut context = RuntimeContext::new(&mut app, &mut config, tx, RuntimeMode::Interactive);
+        handle_stream_event(
+            &mut context,
+            StreamEvent::ToolResult {
+                id: Some("call-1".to_string()),
+                func_name: "run_shell_command".to_string(),
+                result: "ok".to_string(),
+                cwd: ".".to_string(),
+                is_error: false,
+                provenance: lethetic::tools::ToolOutputProvenance::OrdinaryHost,
+            },
+        )
+        .await;
+        assert_eq!(context.app.pending_handoff.is_some(), expected, "{setting:?} {next:?}");
+        if expected {
+            assert!(!context.app.is_processing);
+        }
+        assert!(context.app.verified_step.is_none());
+    }
+}
+
+#[test]
+fn a_pending_approval_names_the_full_command_and_the_rule() {
+    let config = Config {
+        auto_approve: true,
+        auto_approve_deny: vec!["forbidden".to_string()],
+        ..Default::default()
+    };
+    let mut app = App::new(&config);
+    let long = format!("echo {} && forbidden", "x".repeat(2_000));
+    let mut call = shell_call(1);
+    call.function.arguments["command"] = long.clone().into();
+    app.pending_tool_call = Some(call);
+    assert!(app.pending_interaction().is_none());
+    app.show_approval_prompt = true;
+    let Some(lethetic::interaction_watch::Pending::Approval { command, rule, .. }) =
+        app.pending_interaction()
+    else {
+        panic!("no approval")
+    };
+    assert_eq!(command, long);
+    assert!(rule.contains("forbidden"), "{rule}");
 }

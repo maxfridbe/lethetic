@@ -48,6 +48,12 @@ fn test_read_file_raw_context_update() {
         record_tokens: false,
         auto_continue: None,
         auto_continue_max: None,
+        fresh_session_per_step: None,
+        check_timeout_secs: None,
+        review_model: None,
+        review_server: None,
+        approval_reminder_secs: None,
+        reviewer: false,
     };
     let mut app = App::new(&config);
     app.current_dir = cwd.to_string();
@@ -116,6 +122,12 @@ fn test_write_file_context_update() {
         record_tokens: false,
         auto_continue: None,
         auto_continue_max: None,
+        fresh_session_per_step: None,
+        check_timeout_secs: None,
+        review_model: None,
+        review_server: None,
+        approval_reminder_secs: None,
+        reviewer: false,
     };
     let mut app = App::new(&config);
 
@@ -180,6 +192,12 @@ fn test_tool_call_json_formatting() {
         record_tokens: false,
         auto_continue: None,
         auto_continue_max: None,
+        fresh_session_per_step: None,
+        check_timeout_secs: None,
+        review_model: None,
+        review_server: None,
+        approval_reminder_secs: None,
+        reviewer: false,
     };
     let mut app = App::new(&config);
 

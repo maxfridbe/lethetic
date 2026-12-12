@@ -18,6 +18,7 @@ mod runtime;
 mod service_console;
 mod session_load;
 mod session_transition;
+mod step_session;
 mod stream_events;
 mod terminal;
 mod wfe_commands;
