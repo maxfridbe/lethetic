@@ -1335,19 +1335,70 @@ pub(crate) async fn handle_stream_event(
                     }
                 }
 
+                if context.app.tool_calls_processed_this_request {
+                    context.app.auto_continue.reset();
+                }
                 if !context.app.tool_calls_processed_this_request {
                     context
                         .app
                         .context_manager
                         .upsert_assistant_message(&context.full_response_content, provider_content);
 
-                    // Detect "intention text": model described an action in plain text
-                    // but never issued a tool call. Re-prompt once so it acts.
-                    if looks_like_intention_without_action(&context.full_response_content) {
-                        context.app.log_debug("INTENT_TEXT_DETECTED: model described action without tool call — re-prompting");
-                        context.app.stop_reason =
-                            "→ Described action without tool call — re-prompting".to_string();
-                        context.app.context_manager.add_message("user", "You described an action but did not call a tool. Please call the appropriate tool now.");
+                    // A stop mid-task: no tool call, the reply is empty or only
+                    // announces the next step (and todos are open), or it
+                    // describes an action in plain text. Append one automatic
+                    // follow-up and ask again, at most auto_continue_max times
+                    // in a row.
+                    let max = context.config.auto_continue_limit();
+                    let unfinished = context.config.auto_continue_enabled()
+                        && lethetic::auto_continue::is_unfinished_stop(
+                            &lethetic::auto_continue::StopFacts {
+                                raw_text: &context.full_response_content,
+                                tool_names: &[],
+                                open_todos: lethetic::auto_continue::has_open_todos(
+                                    &context.app.todos,
+                                ),
+                                cancelled: false,
+                            },
+                        );
+                    let intent = !unfinished
+                        && looks_like_intention_without_action(&context.full_response_content);
+                    let decision = context.app.auto_continue.decide(unfinished || intent, max);
+                    let visible =
+                        lethetic::auto_continue::visible_text(&context.full_response_content);
+                    let reason = if unfinished { "unfinished_stop" } else { "intent_text" };
+                    lethetic::auto_continue::emit(decision, max, reason, &visible);
+                    if let lethetic::auto_continue::Decision::GaveUp { count } = decision {
+                        context.app.log_debug(&format!(
+                            "AUTO_CONTINUE_GAVE_UP: {count} automatic continuations in a row"
+                        ));
+                        context.app.add_segment(
+                            format!(
+                                "\n{} still no tool call after {count} automatic continuations; stopping.\n",
+                                lethetic::auto_continue::MESSAGE_PREFIX
+                            ),
+                            BlockType::Text,
+                        );
+                    }
+                    if let lethetic::auto_continue::Decision::Continue { count } = decision {
+                        let message = if unfinished {
+                            context.app.log_debug(&format!(
+                                "AUTO_CONTINUE: unfinished stop without tool call ({count}/{max})"
+                            ));
+                            context.app.stop_reason = format!(
+                                "→ Stopped mid-task without a tool call — auto-continue {count}/{max}"
+                            );
+                            lethetic::auto_continue::message(count, max)
+                        } else {
+                            context.app.log_debug("INTENT_TEXT_DETECTED: model described action without tool call — re-prompting");
+                            context.app.stop_reason =
+                                "→ Described action without tool call — re-prompting".to_string();
+                            "You described an action but did not call a tool. Please call the appropriate tool now.".to_string()
+                        };
+                        context
+                            .app
+                            .add_segment(format!("\n{message}\n"), BlockType::Text);
+                        context.app.context_manager.add_message("user", &message);
                         context.app.is_processing = true;
                         context.app.tool_calls_processed_this_request = false;
                         context.app.tool_call_dispatched = false;
@@ -1385,6 +1436,11 @@ pub(crate) async fn handle_stream_event(
                         false,
                         context.app.max_tokens,
                     );
+                    if let lethetic::auto_continue::Decision::GaveUp { count } = decision {
+                        context.app.stop_reason = format!(
+                            "⚠ Stopped without a tool call — auto-continue gave up after {count}"
+                        );
+                    }
                 } else if let Some(tool_name) = context
                     .app
                     .pending_tool_call

@@ -71,9 +71,14 @@ peer. All pipe I/O is on separate threads; the actor only does non-blocking hand
 | `question` | `question` |
 | `compaction` | `ok`, `detail` |
 | `error` | `message` |
+| `auto_continue` | `count`, `max`, `reason`, `text`: the turn stopped mid-task without a tool call (empty or announce-only reply, todos open); lethetic appended a `[lethetic auto-continue] (count/max)` user message and started another turn. No `prompt_done` in between |
+| `auto_continue_gave_up` | `count`, `max`, `reason`, `text`: `max` follow-ups in a row did not produce a tool call; `prompt_done` follows |
 | `prompt_done` | `text`: final assistant text; sent when the session has been fully idle for 0.7 s |
 
 `prompt_done` is the signal that a prompt is finished (a prompt usually spans several turns).
+With `--agentmode`, `auto_continue` defaults to on (see docs/native-reference.md), so a model that
+stops after "Now rebuild the bundle and re-run the test:" is nudged up to 3 times before
+`prompt_done`; a controller does not need to send "continue" itself for that case.
 
 ## Client
 

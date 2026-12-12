@@ -959,3 +959,102 @@ async fn stopping_during_the_retry_wait_cancels_it() {
     );
     assert_eq!(context.app.stop_reason, "Cancelled by user");
 }
+
+fn done_event(id: &str) -> StreamEvent {
+    StreamEvent::Done {
+        request_id: id.to_string(),
+        completion_tokens: Some(20),
+        prompt_tokens: Some(100),
+        usage: None,
+        tg_per_s: None,
+        pp_per_s: None,
+        stop_reason: Some("stop".to_string()),
+        provider_content: None,
+    }
+}
+
+fn auto_continue_messages(app: &App) -> Vec<String> {
+    app.context_manager
+        .get_messages()
+        .iter()
+        .filter(|m| m.role == "user" && m.content.starts_with(lethetic::auto_continue::MESSAGE_PREFIX))
+        .map(|m| m.content.clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn announce_only_stop_auto_continues_until_the_limit_then_stops() {
+    let mut config = Config {
+        context_size: 100_000,
+        auto_continue: Some(true),
+        auto_continue_max: Some(2),
+        ..Default::default()
+    };
+    let mut app = processing_app(&config);
+    app.set_todos(lethetic::todo_store::TodoSnapshot {
+        revision: 1,
+        todos: vec![lethetic::todo_store::TodoItem {
+            id: Some("step-4d".to_string()),
+            content: "web photos".to_string(),
+            status: lethetic::todo_store::TodoStatus::InProgress,
+            priority: lethetic::todo_store::TodoPriority::High,
+        }],
+    });
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut context = RuntimeContext::new(&mut app, &mut config, tx, RuntimeMode::Interactive);
+    let announcement = "Wasm check passes. Now rebuild the bundle, recopy testpics, and re-run the browser test:";
+
+    for attempt in 1..=2_u32 {
+        context.app.is_processing = true;
+        context.full_response_content = announcement.to_string();
+        handle_stream_event(&mut context, done_event(&format!("r{attempt}"))).await;
+        let sent = auto_continue_messages(context.app);
+        assert_eq!(sent.len(), attempt as usize, "{sent:?}");
+        assert!(sent.last().unwrap().contains(&format!("({attempt}/2)")));
+        // (No session directory here, so the follow-up request itself is not
+        // started; the stop reason reports that.)
+        // The previous message is the model's announcement, kept as sent.
+        let messages = context.app.context_manager.get_messages();
+        assert_eq!(messages[messages.len() - 2].content, announcement);
+        assert!(context.app.blocks.iter().any(|b| b.content.contains(&format!("({attempt}/2)"))));
+    }
+
+    context.app.is_processing = true;
+    context.full_response_content = announcement.to_string();
+    handle_stream_event(&mut context, done_event("r3")).await;
+    assert_eq!(auto_continue_messages(context.app).len(), 2, "gave up after the limit");
+    assert!(context.app.stop_reason.contains("gave up"), "{}", context.app.stop_reason);
+    assert!(!context.app.is_processing);
+    assert_eq!(context.app.auto_continue.count(), 0);
+}
+
+#[tokio::test]
+async fn a_final_answer_or_a_question_is_not_auto_continued() {
+    let mut config = Config {
+        context_size: 100_000,
+        auto_continue: Some(true),
+        ..Default::default()
+    };
+    let mut app = processing_app(&config);
+    app.set_todos(lethetic::todo_store::TodoSnapshot {
+        revision: 1,
+        todos: vec![lethetic::todo_store::TodoItem {
+            id: Some("a".to_string()),
+            content: "a".to_string(),
+            status: lethetic::todo_store::TodoStatus::Pending,
+            priority: lethetic::todo_store::TodoPriority::High,
+        }],
+    });
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut context = RuntimeContext::new(&mut app, &mut config, tx, RuntimeMode::Interactive);
+    for text in [
+        "Changed: a.rs. Verified: cargo test passed.",
+        "Should I also update the README?",
+    ] {
+        context.app.is_processing = true;
+        context.full_response_content = text.to_string();
+        handle_stream_event(&mut context, done_event("final")).await;
+        assert!(auto_continue_messages(context.app).is_empty());
+        assert!(!context.app.is_processing);
+    }
+}

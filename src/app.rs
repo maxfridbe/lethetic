@@ -231,6 +231,8 @@ pub struct App {
     /// When the streamed reply checkpoint was last written to disk.
     last_partial_checkpoint_save: Option<std::time::Instant>,
     pub todos: crate::todo_store::TodoSnapshot,
+    /// Consecutive automatic continuations (see [`crate::auto_continue`]).
+    pub auto_continue: crate::auto_continue::Counter,
     pub hide_thinking: bool,
     /// Layout of the output panel from the last draw — used for mouse hit-testing.
     pub last_output_rect: Rect,
@@ -478,6 +480,7 @@ impl App {
             block_started_at: None,
             tool_call_started_at: None,
             todos: Default::default(),
+            auto_continue: Default::default(),
             hide_thinking: false,
             last_output_rect: Rect::default(),
             last_block_line_counts: Vec::new(),

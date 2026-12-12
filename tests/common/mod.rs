@@ -32,6 +32,8 @@ pub fn setup_mock_app() -> App {
         auto_approve: false,
         auto_approve_deny: Vec::new(),
         record_tokens: false,
+        auto_continue: None,
+        auto_continue_max: None,
     };
     App::new(&config)
 }

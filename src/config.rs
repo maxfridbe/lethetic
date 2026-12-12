@@ -601,9 +601,38 @@ pub struct Config {
     /// database write every couple of seconds while streaming.
     #[serde(default)]
     pub record_tokens: bool,
+    /// When a turn ends with no tool call while todos are still open and the
+    /// text is empty or only announces the next step, send a short automatic
+    /// "continue" message and ask again. Unset: on with `auto_approve` or
+    /// `--agentmode`, off otherwise. See [`crate::auto_continue`].
+    #[serde(default)]
+    pub auto_continue: Option<bool>,
+    /// Consecutive automatic continuations before giving up (default 3; 0 = off).
+    #[serde(default)]
+    pub auto_continue_max: Option<u32>,
 }
 
 impl Config {
+    /// Whether unfinished stops are continued automatically (see `auto_continue`).
+    pub fn auto_continue_enabled(&self) -> bool {
+        let unattended = self.auto_approve || {
+            #[cfg(all(unix, feature = "native"))]
+            {
+                crate::agentmode::active()
+            }
+            #[cfg(not(all(unix, feature = "native")))]
+            {
+                false
+            }
+        };
+        self.auto_continue.unwrap_or(unattended) && self.auto_continue_limit() > 0
+    }
+
+    /// Consecutive automatic continuations allowed (`auto_continue_max`, default 3).
+    pub fn auto_continue_limit(&self) -> u32 {
+        self.auto_continue_max.unwrap_or(3)
+    }
+
     /// Load a config file, overlaying a sibling `config.local.yml` if present.
     /// The local file is for machine-specific secrets (API keys) kept out of git:
     /// mappings merge recursively, `model_servers` entries merge by stable id

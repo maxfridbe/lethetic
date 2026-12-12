@@ -302,3 +302,24 @@ fn prefix_report_flags_a_rewritten_old_message() {
     assert!(!report.prefix_stable);
     assert_eq!(report.first_changed, Some(1));
 }
+
+#[test]
+fn auto_continue_appends_without_rewriting_the_announcement() {
+    let mut context = ContextManager::new(400_000, Some("You are a coding agent.".to_string()));
+    context.add_message("user", "wire the decode path");
+    context.set_todo_summary(Some("<todos>\n1. [in_progress] decode\n</todos>".to_string()));
+    tool_step(&mut context, "call_0", 0);
+    let mut previous = context.prepare_api_context().into_messages();
+    for (index, reply) in ["Let me check a few things before editing:", ""].iter().enumerate() {
+        // The TUI checkpoints the reply while it streams, then upserts it.
+        context.upsert_assistant_message(reply, None);
+        context.upsert_assistant_message(reply, None);
+        context.add_message("user", &crate::auto_continue::message(index as u32 + 1, 3));
+        let next = context.prepare_api_context().into_messages();
+        assert_extends(&previous, &next);
+        previous = next;
+    }
+    tool_step(&mut context, "call_1", 1);
+    let next = context.prepare_api_context().into_messages();
+    assert_extends(&previous, &next);
+}

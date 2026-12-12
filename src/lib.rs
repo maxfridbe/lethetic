@@ -4,6 +4,8 @@ pub mod app;
 #[cfg(feature = "native")]
 pub mod auto_approve;
 #[cfg(feature = "native")]
+pub mod auto_continue;
+#[cfg(feature = "native")]
 pub mod background;
 #[path = "tools/calculate/expression.rs"]
 pub mod calculator;

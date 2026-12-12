@@ -46,6 +46,8 @@ fn test_read_file_raw_context_update() {
         auto_approve: false,
         auto_approve_deny: Vec::new(),
         record_tokens: false,
+        auto_continue: None,
+        auto_continue_max: None,
     };
     let mut app = App::new(&config);
     app.current_dir = cwd.to_string();
@@ -112,6 +114,8 @@ fn test_write_file_context_update() {
         auto_approve: false,
         auto_approve_deny: Vec::new(),
         record_tokens: false,
+        auto_continue: None,
+        auto_continue_max: None,
     };
     let mut app = App::new(&config);
 
@@ -174,6 +178,8 @@ fn test_tool_call_json_formatting() {
         auto_approve: false,
         auto_approve_deny: Vec::new(),
         record_tokens: false,
+        auto_continue: None,
+        auto_continue_max: None,
     };
     let mut app = App::new(&config);
 

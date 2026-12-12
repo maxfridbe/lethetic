@@ -34,6 +34,8 @@ fn test_read_file_feedback_logic() {
         auto_approve: false,
         auto_approve_deny: Vec::new(),
         record_tokens: false,
+        auto_continue: None,
+        auto_continue_max: None,
     };
     let mut app = App::new(&config);
 

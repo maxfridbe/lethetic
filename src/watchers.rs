@@ -34,6 +34,8 @@ pub const EVENT_NAMES: &[&str] = &[
     "tool_call",
     "tool_result",
     "error",
+    "auto_continue",
+    "auto_continue_gave_up",
 ];
 const QUEUE_DEPTH: usize = 64;
 const DEFAULT_TIMEOUT_SECS: u64 = 10;
@@ -159,6 +161,12 @@ fn run_once(config: &WatcherConfig, line: &str) {
             }
         }
     }
+}
+
+/// Emit a named event (one of [`EVENT_NAMES`]) with its data.
+pub fn emit_event(event: &str, data: Value) {
+    let Some(d) = DISPATCHER.get() else { return };
+    emit(d, event, data);
 }
 
 fn emit(dispatcher: &Dispatcher, event: &str, data: Value) {

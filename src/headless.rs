@@ -414,6 +414,15 @@ fn refresh_todo_summary(context: &mut ContextManager, roots: &[&Path]) {
     context.set_todo_summary(None);
 }
 
+/// A pending or in-progress item in the shared todo list under any of the roots.
+fn open_todos(roots: &[&Path]) -> bool {
+    roots.iter().any(|root| {
+        crate::todo_store::TodoStore::open(root)
+            .and_then(|store| store.get())
+            .is_ok_and(|snapshot| crate::auto_continue::has_open_todos(&snapshot))
+    })
+}
+
 #[derive(Debug, Clone)]
 pub struct AgentRun {
     pub text: String,
@@ -681,6 +690,7 @@ pub async fn run_agent_accounted_with_runtime(
     let mut retry_attempts = 0_u32;
     let mut pending_structured: Option<(Vec<ToolCall>, Option<Vec<serde_json::Value>>)> = None;
     let mut requests = Vec::new();
+    let mut auto_continue = crate::auto_continue::Counter::default();
 
     let (tx, mut rx) = mpsc::unbounded_channel::<StreamEvent>();
     let mut last_intermediate_checkpoint: Option<std::time::Instant> = None;
@@ -817,6 +827,7 @@ pub async fn run_agent_accounted_with_runtime(
                 }
 
                 if let Some((calls, call_provider_content)) = pending_structured.take() {
+                    auto_continue.reset();
                     execute_tool_calls(
                         ToolBatch {
                             calls,
@@ -861,6 +872,7 @@ pub async fn run_agent_accounted_with_runtime(
 
                 match find_legacy_text_tool_call(config, &full_response, true) {
                     Some(Ok((calls, _))) => {
+                        auto_continue.reset();
                         execute_tool_calls(
                             ToolBatch {
                                 calls,
@@ -936,6 +948,70 @@ pub async fn run_agent_accounted_with_runtime(
                         continue;
                     }
                     None => {}
+                }
+
+                // A stop mid-task (no tool call, an empty or announce-only
+                // reply, todos still open): append one automatic continue.
+                if config.auto_continue_enabled() {
+                    let max = config.auto_continue_limit();
+                    let unfinished = crate::auto_continue::is_unfinished_stop(
+                        &crate::auto_continue::StopFacts {
+                            raw_text: &full_response,
+                            tool_names: &[],
+                            open_todos: open_todos(&[
+                                tool_runtime.workspace_root(),
+                                Path::new(&current_dir),
+                            ]),
+                            cancelled: run_cancellation.is_cancelled(),
+                        },
+                    );
+                    let decision = auto_continue.decide(unfinished, max);
+                    crate::auto_continue::emit(
+                        decision,
+                        max,
+                        "unfinished_stop",
+                        &crate::auto_continue::visible_text(&full_response),
+                    );
+                    if print_output
+                        && let crate::auto_continue::Decision::GaveUp { count } = decision
+                    {
+                        println!(
+                            "\n{} still no tool call after {count} automatic continuations; stopping.",
+                            crate::auto_continue::MESSAGE_PREFIX
+                        );
+                    }
+                    if let crate::auto_continue::Decision::Continue { count } = decision {
+                        let message = crate::auto_continue::message(count, max);
+                        if print_output {
+                            println!("\n{message}");
+                        }
+                        context.add_assistant_message(&full_response, provider_content);
+                        context.add_message("user", &message);
+                        if let Some(hook) = &transcript_hook {
+                            hook(
+                                context.get_messages(),
+                                TranscriptStage::Intermediate,
+                                None,
+                                &[],
+                            )?;
+                        }
+                        full_response.clear();
+                        parser.reset();
+                        cancellation_token = run_cancellation.child_token();
+                        active_request_id = trigger_headless_request(
+                            client.clone(),
+                            config.clone(),
+                            &context,
+                            HeadlessRequest {
+                                tx: tx.clone(),
+                                settlement_fallback: progress_tx.clone(),
+                                cancellation_token: cancellation_token.clone(),
+                                session_dir: session_dir.clone(),
+                                request_started_hook: request_hook.clone(),
+                            },
+                        )?;
+                        continue;
+                    }
                 }
 
                 context.add_assistant_message(&full_response, provider_content);

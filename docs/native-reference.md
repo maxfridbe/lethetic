@@ -116,6 +116,8 @@ model_servers:
 
 `record_tokens: true` (default false) records every streamed delta, with its timestamp and kind, to the session's `tokens.jsonl` for the `playback` diagnostic (see "Diagnostic tools"). Lines are buffered and written at most every 2 s and once when the reply ends, never per token. While a reply streams, the whole session is checkpointed at most every 5 s.
 
+`auto_continue: true|false` (default: on when `auto_approve` is on or lethetic runs with `--agentmode`, off otherwise) and `auto_continue_max: 3` (default 3; 0 turns it off) handle a model that stops mid-task: a turn ends with no tool call, a pending or in-progress todo is still open, and the visible reply (thinking excluded) is empty, ends with `:` or `…`/`...`, or is short (<= 400 characters) with a sentence starting "Let me", "Now I'll", "Next,", "Continuing", "Now rebuild", "I'll now", "Running", "Rebuilding", "Proceeding" and similar. lethetic then appends one user message starting with `[lethetic auto-continue] (n/max)` ("You stopped without calling a tool. Continue with the next step now by calling the appropriate tool. If you are finished, give the final answer in the required format.") and asks again. It never continues a reply that ends with `?`, a final answer containing `Changed:`/`Verified:`, a turn with any tool call (including `ask_the_user`/`restate_task`), or a cancelled turn. A turn with tool calls and every new user prompt reset the count; after `auto_continue_max` continuations in a row lethetic stops normally and says so (TUI stop reason, a transcript line, and the `auto_continue_gave_up` event). The message is only appended (the announcement stays as the model sent it), so the prompt cache keeps the whole history. Both the TUI/agentmode loop and headless runs (`--command`, sub-agents) use it; headless runs have no agentmode, so there it is on only with `auto_approve` or `auto_continue: true`.
+
 `compact_at_percent: 80` (10-100, default 100) is the history budget: when history reaches that percent of the context window (applies to `context_size` and `context_limits` budgets) it is compacted. `compact_target_percent: 55` (10-95, default 55; kept below 90% of the budget) is where a compaction brings it down to. Between the two marks nothing already sent is ever rewritten, so a local server with a prefix cache (nextcuda, llama.cpp) reuses the whole processed prompt and reads only the new tail; each compaction costs one full re-read, once per (budget - target) of growth.
 
 A compaction, in order: omits old images; shortens tool results older than the newest six to their first and last 20 lines (in the stored transcript, once); and, if history is still above the target, drops whole old turns (cut only at a user message, so a tool call is never separated from its result; the latest user turn is never dropped), leaving one system note `[lethetic compaction] N earlier messages were dropped ...`. A resumed session above the target is compacted once on load.
@@ -194,7 +196,7 @@ them because a watcher runs a command.
 ```yaml
 watchers:
   - name: bus
-    events: [turn_start, turn_end, tool_call, tool_result, error]  # omit for all
+    events: [turn_start, turn_end, tool_call, tool_result, error]  # omit for all (also: auto_continue, auto_continue_gave_up)
     command: ["~/.config/lethetic/watchers/bus.sh"]               # argv, no shell
     timeout_secs: 10                                               # default 10
 ```
@@ -209,6 +211,8 @@ Each event is written as one JSON line to the command's stdin, for example
 | `tool_call` | `name`, `args` (truncated; keys containing token/secret/password/api_key are redacted) |
 | `tool_result` | `name`, `ok`, `bytes` (and a short `excerpt` on error only) |
 | `error` | `message` (truncated) |
+| `auto_continue` | `count`, `max`, `reason` (`unfinished_stop` or `intent_text`), `text` (the reply that stopped, ~300 chars): an automatic follow-up was sent |
+| `auto_continue_gave_up` | `count`, `max`, `reason`, `text`: still no tool call after `max` follow-ups; the prompt ends normally |
 
 Delivery never blocks lethetic: each watcher has its own bounded queue and worker
 thread, events are dropped when the queue is full, a command running longer than
@@ -534,7 +538,7 @@ If an `edit`/`replace_text` was already applied earlier in the session and the m
 
 ### Intent-text detection
 
-If the model responds with a short text describing what it's about to do (without calling a tool), lethetic re-prompts: *"You described an action without calling a tool. Call the tool now."*
+If the model responds with a short text describing what it's about to do (without calling a tool), lethetic re-prompts: *"You described an action but did not call a tool. Please call the appropriate tool now."* This works without `auto_continue`; when `auto_continue` applies (see Configuration), its marked `[lethetic auto-continue]` message is used instead. Both share one counter, so at most `auto_continue_max` (default 3) automatic follow-ups are sent in a row.
 
 ### TUI stop-reason status area
 

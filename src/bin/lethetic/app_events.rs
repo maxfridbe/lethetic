@@ -861,6 +861,7 @@ pub(crate) async fn handle_app_event_outcome(
             if !prompt.starts_with(lethetic::background::NOTICE_PREFIX) {
                 app.add_to_history(prompt.clone());
             }
+            app.auto_continue.reset();
             if app.is_asking_user {
                 app.is_asking_user = false;
                 app.add_segment(prompt.clone(), BlockType::User);

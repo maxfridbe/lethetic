@@ -1104,6 +1104,8 @@ mod tests {
             auto_approve: false,
             auto_approve_deny: Vec::new(),
             record_tokens: false,
+            auto_continue: None,
+            auto_continue_max: None,
         };
         let tools = get_all_tools(&config);
         let shell = tools
