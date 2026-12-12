@@ -167,6 +167,8 @@ pub struct App {
     pub loop_detector: LoopDetector,
     pub last_block_content: String,
     pub loop_detection_count: usize,
+    /// The loop detector (not the user) is cancelling the current request.
+    pub loop_cut: bool,
     pub last_loop_detection_time: Option<std::time::Instant>,
     pub is_loading_session: bool,
     pub load_progress: f32,
@@ -433,6 +435,7 @@ impl App {
             loop_detector: LoopDetector::new(LoopDetectorConfig::default()),
             last_block_content: String::new(),
             loop_detection_count: 0,
+            loop_cut: false,
             last_loop_detection_time: None,
             is_loading_session: false,
             load_progress: 0.0,

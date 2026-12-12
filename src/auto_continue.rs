@@ -144,6 +144,13 @@ pub fn message(count: u32, max: u32) -> String {
     )
 }
 
+/// The synthetic user message after the loop detector cut a reply off.
+pub fn loop_cut_message(count: u32, max: u32) -> String {
+    format!(
+        "{MESSAGE_PREFIX} ({count}/{max}) Your last reply was cut off because it was repeating itself. Do not go over the plan again. Continue with the single next step now by calling the appropriate tool."
+    )
+}
+
 /// What to do after a turn without tool calls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {

@@ -323,3 +323,25 @@ fn auto_continue_appends_without_rewriting_the_announcement() {
     let next = context.prepare_api_context().into_messages();
     assert_extends(&previous, &next);
 }
+
+/// The trailing message is re-read on every request, so a big cached file is
+/// named there, not repeated.
+#[test]
+fn a_large_cached_file_is_not_repeated_in_the_working_context() {
+    let large = "let x = 1;\n".repeat(2_900);
+    let read = |path: &str, limit: usize| match path {
+        "small.rs" => FileRead::Complete("fn small() {}".to_string()),
+        _ if large.len() > limit => FileRead::TooLarge,
+        _ => FileRead::Complete(large.clone()),
+    };
+    let mut context = ContextManager::new(400_000, Some("sys".to_string()));
+    context.add_message("user", "go");
+    context.update_latest_file("small.rs".to_string(), "fn small() {}".to_string());
+    context.update_latest_file("widgets.rs".to_string(), large.clone());
+    let messages = context.prepare_api_context_with_files(&read).into_messages();
+    let tail = messages.last().unwrap().content.text().to_string();
+    assert!(is_working_context(messages.last().unwrap()));
+    assert!(tail.contains("fn small() {}"), "{tail}");
+    assert!(tail.contains("`widgets.rs` (omitted: too large"), "{tail}");
+    assert!(tail.len() < api::WORKING_FILES_MAX_BYTES + 1_000, "{}", tail.len());
+}

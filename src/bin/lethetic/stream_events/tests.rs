@@ -1058,3 +1058,40 @@ async fn a_final_answer_or_a_question_is_not_auto_continued() {
         assert!(!context.app.is_processing);
     }
 }
+
+/// A reply cut off by the loop detector continues once todos are open, and a
+/// user's stop during the cut does not.
+#[tokio::test]
+async fn a_loop_cut_auto_continues_unless_the_user_stopped() {
+    for user_stopped in [false, true] {
+        let mut config = Config {
+            context_size: 100_000,
+            auto_continue: Some(true),
+            ..Default::default()
+        };
+        let mut app = processing_app(&config);
+        app.set_todos(lethetic::todo_store::TodoSnapshot {
+            revision: 1,
+            todos: vec![lethetic::todo_store::TodoItem {
+                id: Some("a".to_string()),
+                content: "a".to_string(),
+                status: lethetic::todo_store::TodoStatus::InProgress,
+                priority: lethetic::todo_store::TodoPriority::High,
+            }],
+        });
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut context = RuntimeContext::new(&mut app, &mut config, tx, RuntimeMode::Interactive);
+        let looped = "let me check the overlap guard again, then rebuild it. ".repeat(60);
+        handle_stream_event(&mut context, StreamEvent::Chunk(looped)).await;
+        assert!(context.app.loop_cut && context.cancellation_pending, "loop not detected");
+        if user_stopped {
+            let _ = context.dispatch_app_event(AppEventOutcome::Stop).await;
+        }
+        let cancelled = StreamEvent::RequestCancelled { request_id: "r1".to_string() };
+        handle_stream_event(&mut context, cancelled).await;
+        let sent = auto_continue_messages(context.app);
+        assert_eq!(sent.len(), usize::from(!user_stopped), "{sent:?}");
+        assert!(sent.iter().all(|m| m.contains("cut off")));
+        assert!(!context.app.loop_cut && !context.cancellation_pending);
+    }
+}

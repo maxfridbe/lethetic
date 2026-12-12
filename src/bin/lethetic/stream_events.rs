@@ -130,6 +130,74 @@ fn append_tool_result_block(app: &mut App, content: String, title: String, is_er
     }
 }
 
+/// Append `message` as a user message and ask the provider again.
+fn send_automatic_follow_up(context: &mut RuntimeContext<'_>, message: &str) {
+    context
+        .app
+        .add_segment(format!("\n{message}\n"), BlockType::Text);
+    context.app.context_manager.add_message("user", message);
+    context.app.is_processing = true;
+    context.app.tool_calls_processed_this_request = false;
+    context.app.tool_call_dispatched = false;
+    context.app.server_prompt_tokens = None;
+    context.app.server_completion_tokens = None;
+    context.app.server_usage = None;
+    context.full_response_content.clear();
+    context.cancellation_token = CancellationToken::new();
+    context.app.parser.reset();
+    if persist_before_side_effect(
+        context.app,
+        "send the automatic provider follow-up",
+        SideEffectKind::Provider,
+    ) && let Err(error) = trigger_persisted_provider_request(
+        context.app,
+        &context.client,
+        context.config,
+        &context.tx,
+        &context.cancellation_token,
+    ) {
+        record_provider_start_failure(
+            context.app,
+            "Automatic provider follow-up",
+            &error,
+        );
+    }
+}
+
+/// The loop detector cut this reply off. With todos still open, tell the model
+/// and ask again (same switch and limit as the other automatic follow-ups)
+/// instead of going idle as if the user had pressed stop.
+fn continue_after_loop_cut(context: &mut RuntimeContext<'_>) {
+    context.app.stop_reason = "⚠ Loop detected — reply cut off".to_string();
+    if !context.config.auto_continue_enabled()
+        || context.lifecycle.is_shutting_down()
+        || !lethetic::auto_continue::has_open_todos(&context.app.todos)
+    {
+        return;
+    }
+    let max = context.config.auto_continue_limit();
+    let decision = context.app.auto_continue.decide(true, max);
+    lethetic::auto_continue::emit(decision, max, "loop_cut", "");
+    match decision {
+        lethetic::auto_continue::Decision::Continue { count } => {
+            context
+                .app
+                .log_debug(&format!("AUTO_CONTINUE: after loop cut ({count}/{max})"));
+            context.app.stop_reason =
+                format!("→ Loop detected, reply cut off — auto-continue {count}/{max}");
+            send_automatic_follow_up(
+                context,
+                &lethetic::auto_continue::loop_cut_message(count, max),
+            );
+        }
+        lethetic::auto_continue::Decision::GaveUp { count } => {
+            context.app.stop_reason =
+                format!("⚠ Loop detected again — auto-continue gave up after {count}");
+        }
+        lethetic::auto_continue::Decision::Stop => {}
+    }
+}
+
 fn settle_provider_cancellation(context: &mut RuntimeContext<'_>) {
     context.app.request_start_time = None;
     context.full_response_content.clear();
@@ -672,6 +740,7 @@ pub(crate) async fn handle_stream_event(
                         }
                         context.app.add_segment(loop_msg, BlockType::Text);
                         context.app.stop_reason = "Containing looped provider request…".to_string();
+                        context.app.loop_cut = true;
                         context.app.last_loop_detection_time = Some(std::time::Instant::now());
                         context.app.loop_detection_count =
                             context.app.loop_detection_count.saturating_add(1);
@@ -1246,6 +1315,9 @@ pub(crate) async fn handle_stream_event(
                 .log_debug(&format!("REQUEST_CANCELLED: {request_id}"));
             if context.cancellation_pending {
                 settle_provider_cancellation(context);
+                if std::mem::take(&mut context.app.loop_cut) && !context.app.is_processing {
+                    continue_after_loop_cut(context);
+                }
             }
         }
         StreamEvent::UsageUpdate { request_id, usage } => {
@@ -1395,36 +1467,7 @@ pub(crate) async fn handle_stream_event(
                                 "→ Described action without tool call — re-prompting".to_string();
                             "You described an action but did not call a tool. Please call the appropriate tool now.".to_string()
                         };
-                        context
-                            .app
-                            .add_segment(format!("\n{message}\n"), BlockType::Text);
-                        context.app.context_manager.add_message("user", &message);
-                        context.app.is_processing = true;
-                        context.app.tool_calls_processed_this_request = false;
-                        context.app.tool_call_dispatched = false;
-                        context.app.server_prompt_tokens = None;
-                        context.app.server_completion_tokens = None;
-                        context.app.server_usage = None;
-                        context.full_response_content.clear();
-                        context.cancellation_token = CancellationToken::new();
-                        context.app.parser.reset();
-                        if persist_before_side_effect(
-                            context.app,
-                            "send the automatic provider follow-up",
-                            SideEffectKind::Provider,
-                        ) && let Err(error) = trigger_persisted_provider_request(
-                            context.app,
-                            &context.client,
-                            context.config,
-                            &context.tx,
-                            &context.cancellation_token,
-                        ) {
-                            record_provider_start_failure(
-                                context.app,
-                                "Automatic provider follow-up",
-                                &error,
-                            );
-                        }
+                        send_automatic_follow_up(context, &message);
                         return StreamControl::BreakBatch;
                     }
 

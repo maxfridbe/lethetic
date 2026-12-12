@@ -366,7 +366,9 @@ pub(super) fn prepare(
         / 100;
     let available = ctx.max_tokens.saturating_sub(base_estimate);
     let file_tokens = file_ceiling.min(available);
-    let file_byte_budget = file_tokens.saturating_mul(CHARS_PER_TOKEN);
+    let file_byte_budget = file_tokens
+        .saturating_mul(CHARS_PER_TOKEN)
+        .min(WORKING_FILES_MAX_BYTES);
     let mut files = prepare_files(ctx, file_byte_budget, read_file);
     files.todos = ctx.todo_summary.clone();
     files.background = ctx.background_summary.clone();
@@ -579,6 +581,12 @@ fn project_messages(ctx: &ContextManager) -> Projection {
     }
 }
 
+/// Most bytes of cached files repeated in the working context. That message is
+/// the last one of every request and is never in the server's prompt cache: a
+/// 2,900-line file there cost 33K tokens (21 s) per request and buried the
+/// newest tool result, so the model kept restarting the same step.
+pub(crate) const WORKING_FILES_MAX_BYTES: usize = 16 * 1024;
+
 /// Opening line of the trailing working-context message.
 pub(crate) const WORKING_CONTEXT_HEADER: &str = "<working_context>\nRefreshed for every request (cached files, todo list, background tasks); not a new instruction.";
 const WORKING_CONTEXT_FOOTER: &str = "</working_context>";
@@ -765,7 +773,7 @@ fn render_file_entry(mode: ContextMode, path: &str, read: FileRead) -> String {
 
 fn omission_reason(read: FileRead) -> &'static str {
     match read {
-        FileRead::TooLarge => "it does not fit the file context budget",
+        FileRead::TooLarge => "too large to repeat here; read the lines you need with read_file_lines",
         FileRead::Unavailable => "it is unavailable on disk",
         FileRead::Changed => "it changed while a bounded snapshot was read",
         FileRead::NonUtf8 => "it is not valid UTF-8",

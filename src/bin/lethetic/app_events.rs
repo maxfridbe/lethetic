@@ -1069,6 +1069,7 @@ pub(crate) async fn handle_app_event_outcome(
             } else if app.is_processing || app.is_executing_tool {
                 cancellation_token.cancel();
                 *cancellation_pending = true;
+                app.loop_cut = false; // the user's stop wins
                 app.is_processing = true;
                 app.stop_reason = "Cancelling and containing active work…".to_string();
                 app.add_segment(

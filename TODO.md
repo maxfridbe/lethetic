@@ -56,6 +56,12 @@ Finding (nextcuda server log, PictureFrame session at ~387K tokens): 94% of serv
 - **token estimator** (TODO #8): 3.7 bytes/token instead of 4.
 - **scripts/build-in-podman.sh** (TODO #13 mitigation).
 
+### 2026-12-12: the 10:17 loop (session 5647ce37)
+
+- **Fixed: loop-detector cuts went idle.** A 21K-character thinking turn was cut by the loop detector; lethetic then settled it as "Cancelled by user" and waited. It now auto-continues (reason `loop_cut`).
+- **Fixed: big files in `<working_context>`.** A 2,900-line file (33K tokens) was re-sent as the last message of every request: ~21 s of uncached reading per turn, and the newest tool result sat behind it. Now capped at 16 KiB in total. Suspected (not proven) to be why qwen4 kept restarting the same step; the prompt was also past 262K tokens.
+- **Open: repeated identical tool calls are only warned about.** qwen4 ran the same successful command 7+ times and ignored every `DUPLICATE TOOL CALL` note. After N identical calls with identical results lethetic should refuse to run it and say so, or stop and report.
+
 ## nextcuda observations (not lethetic bugs, not to be fixed here)
 
 | # | Observation |
