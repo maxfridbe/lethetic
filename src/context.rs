@@ -2,6 +2,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 mod api;
+#[cfg(all(test, feature = "native"))]
+pub(crate) use api::estimate_tool_definitions;
 #[cfg(test)]
 mod cache_tests;
 #[cfg(feature = "native")]

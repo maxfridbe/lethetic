@@ -878,7 +878,7 @@ fn isolated_runtime() -> tempfile::TempDir {
     let temporary = tempfile::tempdir().unwrap();
     std::fs::write(
         temporary.path().join("config.yml"),
-        "server_url: http://127.0.0.1:9\nmodel: lifecycle-test-model\ncontext_size: 4096\n",
+        "server_url: http://127.0.0.1:9\nmodel: lifecycle-test-model\ncontext_size: 100000\n",
     )
     .unwrap();
     for directory in ["home", "config", "data", "runtime", "state"] {

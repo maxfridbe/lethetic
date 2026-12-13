@@ -270,14 +270,15 @@ fn prepare_llm_request_with_start(
     }
     let transcript_prefix = context_manager.get_messages().to_vec();
     let guidance = crate::system_prompt::capability_guidance(config);
-    let api_context = context_manager.prepare_api_context_with_guidance(guidance.as_deref());
+    let mut api_context = context_manager.prepare_api_context_with_guidance(guidance.as_deref());
+    let tools = crate::tools::get_api_tools(config, tool_surface);
+    api_context.add_tool_definitions(&tools);
     if api_context.estimated_tokens() > context_manager.input_token_budget() {
         return Err(
             "Prepared API context exceeds the configured input token budget; reduce the system prompt or context"
                 .to_string(),
         );
     }
-    let tools = crate::tools::get_api_tools(config, tool_surface);
     let request = transport::prepare_agent_request(
         config,
         api_context.messages(),

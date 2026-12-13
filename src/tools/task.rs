@@ -268,7 +268,7 @@ mod tests {
         let config = Config {
             server_url: format!("http://{}/v1", listener.local_addr().unwrap()),
             model: "test-model".to_string(),
-            context_size: 4096,
+            context_size: 100_000,
             connection_kind: crate::config::ConnectionKind::OpenAiChatCompletions,
             ..Default::default()
         };
@@ -353,7 +353,7 @@ mod tests {
         let config = Config {
             server_url: format!("http://{address}/v1"),
             model: "test-model".to_string(),
-            context_size: 4096,
+            context_size: 100_000,
             connection_kind: crate::config::ConnectionKind::OpenAiChatCompletions,
             ..Default::default()
         };

@@ -133,6 +133,17 @@ impl PreparedApiContext {
         self.estimated_tokens
     }
 
+    /// Counts the tool definitions sent with the messages. They are part of
+    /// the prompt the server reads (several thousand tokens for the full tool
+    /// set), so an estimate without them is far too low. Uses the same
+    /// estimator as the messages.
+    #[cfg(feature = "native")]
+    pub fn add_tool_definitions(&mut self, tools: &[crate::transport::ToolDefinition]) {
+        self.estimated_tokens = self
+            .estimated_tokens
+            .saturating_add(estimate_tool_definitions(tools));
+    }
+
     pub fn into_messages(self) -> Vec<Message> {
         self.messages
     }
@@ -815,6 +826,24 @@ fn bounded_display_path(path: &str) -> String {
         end -= 1;
     }
     format!("{}...", &cleaned[..end])
+}
+
+/// Bytes of each definition as sent: name, description, JSON schema, plus the
+/// fixed wrapper (`{"type":"function","function":{...}}`) every provider adds.
+#[cfg(feature = "native")]
+pub(crate) fn estimate_tool_definitions(tools: &[crate::transport::ToolDefinition]) -> usize {
+    const WRAPPER_BYTES: usize = 64;
+    let bytes = tools.iter().fold(0_usize, |total, tool| {
+        let schema = serde_json::to_vec(&tool.input_schema)
+            .map(|encoded| encoded.len())
+            .unwrap_or_default();
+        total
+            .saturating_add(tool.name.len())
+            .saturating_add(tool.description.len())
+            .saturating_add(schema)
+            .saturating_add(WRAPPER_BYTES)
+    });
+    estimate_byte_len_tokens(bytes)
 }
 
 fn estimate_api_messages(messages: &[Message]) -> usize {

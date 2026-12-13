@@ -248,14 +248,14 @@ async fn prepared_request_reuses_one_fresh_file_snapshot_after_durable_start_sea
     let config = Config {
         server_url: format!("http://{address}/v1"),
         model: "snapshot-test-model".to_string(),
-        context_size: 4_096,
+        context_size: 100_000,
         connection_kind: ConnectionKind::OpenAiChatCompletions,
         ..Default::default()
     };
     let workspace = tempfile::tempdir().unwrap();
     let file = workspace.path().join("changing.txt");
     std::fs::write(&file, "cached-small").unwrap();
-    let mut context = ContextManager::new(4_096, None);
+    let mut context = ContextManager::new(100_000, None);
     context.set_cwd(workspace.path().to_string_lossy().into_owned());
     context.update_latest_file("changing.txt".to_string(), "cached-small".to_string());
     context.add_message("user", "inspect");
@@ -440,7 +440,7 @@ async fn cancelled_summarization_checkpoint_failure_emits_exact_typed_settlement
     let config = Config {
         server_url: format!("http://{}/v1", listener.local_addr().unwrap()),
         model: "test-model".to_string(),
-        context_size: 4096,
+        context_size: 100_000,
         connection_kind: ConnectionKind::OpenAiChatCompletions,
         ..Default::default()
     };
@@ -477,7 +477,7 @@ async fn cancelled_single_response_checkpoint_failure_emits_exact_typed_settleme
     let config = Config {
         server_url: format!("http://{}/v1", listener.local_addr().unwrap()),
         model: "test-model".to_string(),
-        context_size: 4096,
+        context_size: 100_000,
         connection_kind: ConnectionKind::OpenAiChatCompletions,
         ..Default::default()
     };
@@ -629,11 +629,11 @@ async fn failed_terminal_checkpoint_blocks_tool_authorization() {
     let config = Config {
         server_url: format!("http://{address}/v1"),
         model: "test-model".to_string(),
-        context_size: 4096,
+        context_size: 100_000,
         connection_kind: ConnectionKind::OpenAiChatCompletions,
         ..Default::default()
     };
-    let mut context = ContextManager::new(4096, None);
+    let mut context = ContextManager::new(100_000, None);
     context.add_message("user", "make a todo");
     let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let calls_for_hook = calls.clone();
@@ -698,11 +698,11 @@ async fn failed_cancellation_checkpoint_emits_typed_terminal_settlement() {
     let config = Config {
         server_url: format!("http://{}/v1", listener.local_addr().unwrap()),
         model: "test-model".to_string(),
-        context_size: 4096,
+        context_size: 100_000,
         connection_kind: ConnectionKind::OpenAiChatCompletions,
         ..Default::default()
     };
-    let context = ContextManager::new(4096, None);
+    let context = ContextManager::new(100_000, None);
     let started = prepare_provider_request(&config);
     let expected_request_id = started.request_id.clone();
     let checkpoint_calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
@@ -803,11 +803,11 @@ async fn tool_call_waits_for_delayed_terminal_usage() {
     let config = Config {
         server_url: format!("http://{address}/v1"),
         model: "test-model".to_string(),
-        context_size: 4096,
+        context_size: 100_000,
         connection_kind: ConnectionKind::OpenAiChatCompletions,
         ..Default::default()
     };
-    let mut context = ContextManager::new(4096, None);
+    let mut context = ContextManager::new(100_000, None);
     context.add_message("user", "make a todo");
     let (tx, mut rx) = mpsc::unbounded_channel();
     let session = tempfile::tempdir().unwrap();
@@ -959,11 +959,11 @@ async fn dropping_event_receiver_closes_provider_body() {
     let config = Config {
         server_url: format!("http://{address}/v1"),
         model: "test-model".to_string(),
-        context_size: 4096,
+        context_size: 100_000,
         connection_kind: ConnectionKind::OpenAiChatCompletions,
         ..Default::default()
     };
-    let mut context = ContextManager::new(4096, None);
+    let mut context = ContextManager::new(100_000, None);
     context.add_message("user", "wait");
     let (tx, mut rx) = mpsc::unbounded_channel();
     let (fallback_tx, mut fallback_rx) = mpsc::unbounded_channel();
@@ -1079,11 +1079,11 @@ async fn pre_header_receiver_closure_routes_terminal_checkpoint_failure_to_fallb
     let config = Config {
         server_url: format!("http://{address}/v1"),
         model: "test-model".to_string(),
-        context_size: 4096,
+        context_size: 100_000,
         connection_kind: ConnectionKind::OpenAiChatCompletions,
         ..Default::default()
     };
-    let mut context = ContextManager::new(4096, None);
+    let mut context = ContextManager::new(100_000, None);
     context.add_message("user", "wait for headers");
     let (tx, rx) = mpsc::unbounded_channel();
     let (fallback_tx, mut fallback_rx) = mpsc::unbounded_channel();
@@ -1250,11 +1250,11 @@ async fn cancelled_reasoning_is_not_replayed_as_empty_native_assistant() {
     let config = Config {
         server_url: format!("http://{address}/v1/messages"),
         model: "native-test-model".to_string(),
-        context_size: 4_096,
+        context_size: 100_000,
         connection_kind: ConnectionKind::ClaudeCodeProxy,
         ..Default::default()
     };
-    let mut context = ContextManager::new(4_096, None);
+    let mut context = ContextManager::new(100_000, None);
     context.add_message("user", "first request");
     let session = tempfile::tempdir().unwrap();
     let session_dir = session.path().to_string_lossy().into_owned();
@@ -1368,11 +1368,11 @@ async fn cancellation_closes_body_and_emits_one_terminal_sequence() {
     let config = Config {
         server_url: format!("http://{address}/v1"),
         model: "test-model".to_string(),
-        context_size: 4096,
+        context_size: 100_000,
         connection_kind: ConnectionKind::OpenAiChatCompletions,
         ..Default::default()
     };
-    let mut context = ContextManager::new(4096, None);
+    let mut context = ContextManager::new(100_000, None);
     context.add_message("user", "wait");
     let (tx, mut rx) = mpsc::unbounded_channel();
     let session = tempfile::tempdir().unwrap();
@@ -1459,11 +1459,11 @@ async fn premature_eof_emits_finished_then_error_only() {
     let config = Config {
         server_url: format!("http://{address}/v1"),
         model: "test-model".to_string(),
-        context_size: 4096,
+        context_size: 100_000,
         connection_kind: ConnectionKind::OpenAiChatCompletions,
         ..Default::default()
     };
-    let mut context = ContextManager::new(4096, None);
+    let mut context = ContextManager::new(100_000, None);
     context.add_message("user", "fail cleanly");
     let (tx, mut rx) = mpsc::unbounded_channel();
     let session = tempfile::tempdir().unwrap();
@@ -1563,12 +1563,12 @@ async fn stream_synthetic_deltas(
     let config = Config {
         server_url: format!("http://{address}/v1"),
         model: "test-model".to_string(),
-        context_size: 4096,
+        context_size: 100_000,
         connection_kind: ConnectionKind::OpenAiChatCompletions,
         record_tokens,
         ..Default::default()
     };
-    let mut context = ContextManager::new(4096, None);
+    let mut context = ContextManager::new(100_000, None);
     context.add_message("user", "stream fast");
     let (tx, mut rx) = mpsc::unbounded_channel();
     let session = tempfile::tempdir().unwrap();
@@ -1873,4 +1873,28 @@ async fn cancellation_is_not_starved_by_an_always_ready_provider_stream() {
         assert!(events <= 1_000, "Stop was starved by a ready stream");
     }
     assert_eq!(events, MAX_EVENTS_DRAINED_AFTER_CANCEL);
+}
+
+#[test]
+fn request_estimate_counts_the_tool_definitions_sent() {
+    let config = Config::default();
+    let mut context = ContextManager::new(1_000_000, Some("You are an agent.".to_string()));
+    context.add_message("user", "hello");
+    let guidance = crate::system_prompt::capability_guidance(&config);
+    let messages_only = context
+        .prepare_api_context_with_guidance(guidance.as_deref())
+        .estimated_tokens();
+    let surface = crate::tools::ToolSurface::Interactive;
+    let tools = crate::tools::get_api_tools(&config, surface);
+    let tool_tokens = crate::context::estimate_tool_definitions(&tools);
+    assert!(
+        tool_tokens > 1_000,
+        "the full tool set is large: {tool_tokens}"
+    );
+
+    let prepared = prepare_llm_request(&config, &context, surface).unwrap();
+    assert_eq!(
+        prepared.estimated_context_tokens,
+        messages_only + tool_tokens
+    );
 }
