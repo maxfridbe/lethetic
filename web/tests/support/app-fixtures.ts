@@ -9,6 +9,8 @@ export function noopChatViewActions(
     openPanel: () => {},
     updateDraft: () => {},
     submitPrompt: () => {},
+    addImages: () => {},
+    removeImage: () => {},
     stop: () => {},
     toggleDebugger: () => {},
     onChatKeyDown: () => {},

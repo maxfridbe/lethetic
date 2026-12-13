@@ -252,6 +252,7 @@ function transportState(snapshot: WebAppSnapshot = snapshotFixture()): Mutable<C
     debuggerWide: true,
     debuggerDrawerDismissed: false,
     draft: "",
+    attachments: [],
     chatStart: 0,
     toast: null,
     filesPane: null,
@@ -275,6 +276,30 @@ function chatContext(debuggerWide: boolean): ChatFixture {
     toggles,
   };
 }
+
+test("composer shows attached images and removes the chosen one", () => {
+  const removed: number[] = [];
+  const thumb = "data:image/png;base64,AAAA";
+  const state: Mutable<ChatViewState> = {
+    ...transportState(),
+    attachments: [
+      { marker: "[image 1]", width: 640, height: 480, thumb },
+      { marker: "[image 2]", width: 32, height: 16, thumb },
+    ],
+  };
+  const tree = renderChatView({
+    state,
+    actions: noopChatViewActions({ removeImage: (index) => removed.push(index) }),
+  });
+  const chips = all(tree, (node) => classAttr(node) === "attachment-chip");
+  assert.deepEqual(chips.map((chip) => attr(chip, "title")), ["640x480", "32x16"]);
+  const remove = all(tree, (node) => classAttr(node) === "attachment-remove");
+  assert.equal(remove.length, 2);
+  fire(remove[1]!, "click");
+  assert.deepEqual(removed, [1]);
+  const empty = renderChatView({ state: transportState(), actions: noopChatViewActions() });
+  assert.equal(find(empty, (node) => classAttr(node) === "composer-attachments"), null);
+});
 
 test("application status exposes every safe field and only formatted costs", () => {
   const snapshot = snapshotFixture();

@@ -225,7 +225,7 @@ test("pane is above chat, collapses without an editor, and never renders file te
   const tree = renderChatView({ state: { snapshot: null, live: false, activePanel: null,
     transportStatus: { phase: "idle", label: "Waiting", attempt: 0, retryInMilliseconds: null },
     remoteReason: null, pendingCount: 0, debuggerWide: true, debuggerDrawerDismissed: false,
-    draft: "", chatStart: 0, toast: null, filesPane: pane, overlay: null }, actions: noopChatViewActions() });
+    draft: "", attachments: [], chatStart: 0, toast: null, filesPane: pane, overlay: null }, actions: noopChatViewActions() });
   const column = find(tree, (node) => classAttr(node) === "conversation-column has-files");
   assert.ok(column);
   const children = column.children ?? [];
