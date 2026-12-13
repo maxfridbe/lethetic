@@ -167,10 +167,17 @@ try {
     const set = (name, value) => document.querySelector('[data-field='+name+']').value=value;
     set('name','Browser test'); set('endpoint',location.origin+'/v1/chat/completions');
     set('model','test'); set('key','secret-never-persisted');
+    // Saving also starts a connection test whose status can replace the save message within one poll,
+    // so keep every status shown rather than only the latest.
+    const statusField = document.querySelector('dialog[open] [data-field=status]');
+    globalThis.statusHistory = [];
+    globalThis.statusObserver = new MutationObserver(() => globalThis.statusHistory.push(statusField.textContent));
+    globalThis.statusObserver.observe(statusField, { childList: true, characterData: true, subtree: true });
     document.querySelector('[data-field=connection-form]').requestSubmit();
   })()`);
   // Native credential saves are asynchronous and must finish before success is reported.
-  await until("document.querySelector('dialog[open] [data-field=status]').textContent.includes('Connection saved')");
+  await until("globalThis.statusHistory.some(text => text.includes('Connection saved'))");
+  await evaluate("globalThis.statusObserver.disconnect()");
   check(await evaluate("!JSON.stringify(localStorage).includes('secret-never-persisted')"), "key persisted");
   await evaluate("document.querySelector('[data-field=test]').click()");
   await until("document.querySelector('dialog[open] [data-field=status]').textContent.includes('valid response')");
