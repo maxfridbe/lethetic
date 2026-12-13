@@ -1371,7 +1371,18 @@ mod tests {
         std::fs::write(path.join("late-file"), b"late").unwrap();
         drop(lease);
 
-        let resume_lock = store.try_lock_session_path(&path).unwrap().unwrap();
+        // Another test's child process can briefly hold an inherited copy of
+        // the lease's descriptor; wait for it like the locks below.
+        let resume_lock = (0..100)
+            .find_map(|_| match store.try_lock_session_path(&path) {
+                Ok(Some(lock)) => Some(lock),
+                Ok(None) => {
+                    std::thread::sleep(std::time::Duration::from_millis(2));
+                    None
+                }
+                Err(error) => panic!("could not lock session path: {error}"),
+            })
+            .expect("path lock should be released after inherited CLOEXEC descriptors close");
         let resume_error = resume_lock.bind_identity(SESSION_ID).unwrap_err();
         assert!(resume_error.contains("forbids resuming"), "{resume_error}");
         let cross_identity_lock = (0..100)
