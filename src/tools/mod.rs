@@ -182,19 +182,6 @@ pub(crate) fn legacy_persisted_tool_error_marker_offset(output: &str) -> Option<
     None
 }
 
-/// Like get_all_prompt_templates but filters out named tools.
-pub fn get_prompt_templates_excluding(config: &crate::config::Config, exclude: &[&str]) -> String {
-    let mut templates = String::new();
-    for tool in get_all_tools(config) {
-        if !exclude.contains(&tool.function.name.as_str()) {
-            templates.push_str("<|tool>\n");
-            templates.push_str(&serde_json::to_string_pretty(&tool.function).unwrap());
-            templates.push_str("\n<tool|>\n");
-        }
-    }
-    templates
-}
-
 pub use crate::tool_runtime::ToolSurface;
 
 pub const INTERNAL_TOOL_CALL_ID_KEY: &str = "__lethetic_canonical_tool_call_id";
@@ -409,20 +396,29 @@ pub fn get_tool_parameter_names(func_name: &str, config: &crate::config::Config)
     vec![]
 }
 
+/// Names of the tools the surface offers under this configuration.
+pub fn offered_tool_names(config: &crate::config::Config, surface: ToolSurface) -> Vec<String> {
+    get_tools_for_surface(config, surface)
+        .into_iter()
+        .map(|tool| tool.function.name)
+        .collect()
+}
+
 pub fn get_all_prompt_templates(config: &crate::config::Config) -> String {
-    let tools = get_all_tools(config);
+    get_prompt_templates_for_surface(config, ToolSurface::Interactive)
+}
+
+/// The tool declarations for the system prompt: exactly the tools the
+/// surface offers, so the prompt never describes a tool the request lacks.
+pub fn get_prompt_templates_for_surface(
+    config: &crate::config::Config,
+    surface: ToolSurface,
+) -> String {
     let mut templates = String::new();
-    for tool in tools {
-        templates.push_str(
-            "<|tool>
-",
-        );
+    for tool in get_tools_for_surface(config, surface) {
+        templates.push_str("<|tool>\n");
         templates.push_str(&serde_json::to_string_pretty(&tool.function).unwrap());
-        templates.push_str(
-            "
-<tool|>
-",
-        );
+        templates.push_str("\n<tool|>\n");
     }
     templates
 }

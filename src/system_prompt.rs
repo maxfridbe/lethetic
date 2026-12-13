@@ -48,6 +48,35 @@ CurrentWorkingDir:[CWD]
 [TOOL_CALL_FORMAT]
 "#;
 
+const RESTATE_RULE: &str = "RESTATE FIRST. For a non-trivial task (several steps, ambiguous wording, or an existing project is named) call `restate_task` before any other tool, and wait for confirmation. Trivial tasks: just do them.";
+const RESTATE_RULE_UNOFFERED: &str = "NO RESTATE STEP. Nobody confirms a restatement in this mode: work from the task as given, and say in your final answer which assumptions you made.";
+const REVIEW_SENTENCE: &str = " For an item no command can prove, call `review_step`.";
+const REVIEW_SENTENCE_UNOFFERED: &str = " Every item needs a `check` command that proves it.";
+const ASK_SENTENCE: &str = "Use `ask_the_user` only for real blockers.";
+const ASK_SENTENCE_UNOFFERED: &str =
+    "Nobody can answer questions in this mode: report a real blocker in your final answer.";
+
+/// The default template names `restate_task`, `review_step` and
+/// `ask_the_user`. A mode that does not offer one of them (headless, the
+/// Python and .NET profiles) gets the sentence rewritten, so the prompt never
+/// tells the model to call a tool the request lacks. The result depends only
+/// on the mode's tool list, so the prefix stays byte-stable within a mode, and
+/// a mode that offers all three gets the template back unchanged.
+pub fn adapt_to_offered_tools(template: &str, offered: &[String]) -> String {
+    let offers = |name: &str| offered.iter().any(|tool| tool == name);
+    let mut adapted = template.to_string();
+    if !offers("restate_task") {
+        adapted = adapted.replace(RESTATE_RULE, RESTATE_RULE_UNOFFERED);
+    }
+    if !offers("review_step") {
+        adapted = adapted.replace(REVIEW_SENTENCE, REVIEW_SENTENCE_UNOFFERED);
+    }
+    if !offers("ask_the_user") {
+        adapted = adapted.replace(ASK_SENTENCE, ASK_SENTENCE_UNOFFERED);
+    }
+    adapted
+}
+
 /// Appended after the prompt template in General mode so the plan survives
 /// turns (the model's thinking is not replayed in history).
 pub const PLANNING_GUIDANCE: &str = "# Planning\nFor any task with more than two steps, write a todo list with the `todowrite` tool before starting and update it as steps finish or change. Every other tool call takes a `todo_id` naming the item it serves; the harness appends a warning to the result when that id is missing, unknown, or already finished. The current list is shown in a <todos> block with the latest user message; use it to pick up where you left off instead of re-checking what you already verified.\nStatus `completed` is your claim; `verified` is set by the harness after the item's `check` passed or `review_step` approved it. Plan the checks from the task's acceptance criteria: a check cannot be changed once its item is in progress. When you finish an item, write its `notes`: the next item starts in a new session that sees only the task, the todo list and these notes. Put in what you found out, with exact names, file:line and values, so that it does not have to be looked up again.";
@@ -374,7 +403,8 @@ impl SystemPromptManager {
             },
             tool_call_count_guidance(config)
         );
-        let resolved = template
+        let offered = tools::offered_tool_names(config, tools::ToolSurface::Interactive);
+        let resolved = adapt_to_offered_tools(template, &offered)
             .replace("[TOOLS_DEFINITIONS]", &tool_declarations)
             .replace("[CWD]", cwd)
             .replace("[TOOL_CALL_FORMAT]", &tool_call_fmt);
@@ -451,6 +481,61 @@ mod tests {
         );
         assert!(!PYTHON_ONLY_GUIDANCE.contains("lethetic_output.info(cell)"));
         assert!(!PYTHON_ONLY_GUIDANCE.contains("lethetic_output.read(cell,"));
+    }
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|name| name.to_string()).collect()
+    }
+
+    #[test]
+    fn the_prompt_only_names_tools_the_mode_offers() {
+        let config = crate::config::Config::default();
+        let template = DEFAULT_PROMPT_TEMPLATE;
+        // Interactive offers all three: the template is unchanged.
+        let interactive = tools::offered_tool_names(&config, tools::ToolSurface::Interactive);
+        assert_eq!(adapt_to_offered_tools(template, &interactive), template);
+
+        let headless_tools = tools::offered_tool_names(&config, tools::ToolSurface::Headless);
+        let headless = adapt_to_offered_tools(template, &headless_tools);
+        for name in ["restate_task", "review_step", "ask_the_user"] {
+            assert!(!headless_tools.iter().any(|tool| tool == name));
+            assert!(!headless.contains(name), "headless prompt names {name}");
+        }
+        // Deterministic: the same mode always yields the same bytes.
+        assert_eq!(headless, adapt_to_offered_tools(template, &headless_tools));
+        assert!(template.contains(RESTATE_RULE));
+        assert!(template.contains(REVIEW_SENTENCE));
+        assert!(template.contains(ASK_SENTENCE));
+
+        // Python-only offers just `python`.
+        let python = adapt_to_offered_tools(template, &names(&["python"]));
+        assert!(!python.contains("restate_task") && !python.contains("review_step"));
+    }
+
+    #[test]
+    fn headless_declares_exactly_the_tools_it_offers() {
+        let config = crate::config::Config::default();
+        let declared =
+            tools::get_prompt_templates_for_surface(&config, tools::ToolSurface::Headless);
+        for name in [
+            "restate_task",
+            "background_task",
+            "task",
+            "ask_the_user",
+            "review_step",
+        ] {
+            assert!(
+                !declared.contains(&format!("\"name\": \"{name}\"")),
+                "headless prompt declares {name}"
+            );
+        }
+        assert!(declared.contains("\"name\": \"todowrite\""));
+        for name in ["restate_task", "ask_the_user", "review_step"] {
+            assert!(
+                !declared.contains(name),
+                "a headless declaration mentions {name}"
+            );
+        }
     }
 
     #[test]

@@ -676,7 +676,7 @@ pub async fn run_agent_accounted_with_runtime(
             .unwrap_or_else(|| crate::system_prompt::DEFAULT_PROMPT_TEMPLATE.to_string())
     };
     let tool_declarations =
-        tools::get_prompt_templates_excluding(config, &["task", "ask_the_user", "review_step"]);
+        tools::get_prompt_templates_for_surface(config, tools::ToolSurface::Headless);
     let tool_call_format = format!(
         "{}\n{}",
         if config.active_connection_kind().uses_native_tools() {
@@ -689,7 +689,8 @@ pub async fn run_agent_accounted_with_runtime(
         },
         crate::system_prompt::tool_call_count_guidance(config)
     );
-    let mut resolved = template
+    let offered = tools::offered_tool_names(config, tools::ToolSurface::Headless);
+    let mut resolved = crate::system_prompt::adapt_to_offered_tools(&template, &offered)
         .replace("[TOOLS_DEFINITIONS]", &tool_declarations)
         .replace("[CWD]", &cwd)
         .replace("[TOOL_CALL_FORMAT]", &tool_call_format);
