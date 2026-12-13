@@ -543,7 +543,10 @@ fn project_messages(ctx: &ContextManager) -> Projection {
                     calls,
                     provider_content,
                 );
-                if index >= thinking_from && sent.provider_content.is_none() {
+                if index >= thinking_from
+                    && !ctx.was_cut_off(index)
+                    && sent.provider_content.is_none()
+                {
                     sent.thinking = super::thinking_of(&message.content);
                 }
                 conversation.push(sent);

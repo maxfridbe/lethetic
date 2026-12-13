@@ -385,3 +385,18 @@ fn earlier_reasoning_is_sent_within_a_limit_and_keeps_the_prefix() {
     }
     assert!((1..=9).contains(&changed), "the prefix changes rarely: {changed} of 40");
 }
+
+#[test]
+fn reasoning_of_a_reply_cut_off_as_a_loop_is_not_sent_back() {
+    let mut context = ContextManager::new(20_000, Some("prompt".to_string()));
+    context.set_replay_thinking(true);
+    context.add_message("user", "go");
+    context.add_message("assistant", "<think>\nActually, wait, actually\n</think>\nLet me read it.");
+    let before = context.history_tokens();
+    let message = crate::auto_continue::loop_cut_message(1, 3);
+    assert!(crate::auto_continue::is_loop_cut_message(&message));
+    context.add_message("user", &message);
+    assert!(context.history_tokens() < before + estimate_tokens(&message));
+    let sent = context.prepare_api_context().into_messages();
+    assert!(sent.iter().all(|m| m.thinking.is_none()));
+}

@@ -76,6 +76,20 @@ fn tail_chars(text: &str, count: usize) -> &str {
     }
 }
 
+fn collapse_whitespace(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_space = false;
+    for c in text.chars() {
+        if !c.is_whitespace() {
+            out.push(c);
+        } else if !in_space {
+            out.push(' ');
+        }
+        in_space = c.is_whitespace();
+    }
+    out
+}
+
 impl LoopDetector {
     pub fn new(config: LoopDetectorConfig) -> Self {
         Self { config }
@@ -130,6 +144,9 @@ impl LoopDetector {
 
         // 3. N-Gram Repetition Check
         if self.config.mode == LoopDetectionMode::NGram || self.config.mode.uses_patterns() {
+            // Indentation is not repetition: a window over nested code is
+            // mostly spaces and matches any similar nesting.
+            let content = &collapse_whitespace(content);
             let chars: Vec<char> = content.chars().collect();
             if chars.len() >= self.config.ngram_window * 2 {
                 let window_size = self.config.ngram_window;
@@ -193,6 +210,19 @@ mod tests {
             ..Default::default()
         });
         assert!(capped.check(&long_unique).is_some());
+    }
+
+    #[test]
+    fn deeply_indented_code_is_not_a_loop() {
+        let detector = LoopDetector::new(LoopDetectorConfig::default());
+        let indent = " ".repeat(52);
+        let mut code = String::new();
+        for (index, line) in ["RichText::new(name)", ".size(16.0)", ".strong()", ".color(WHITE),", "RichText::new(day)", ".size(11.0)", ".strong()", ".color(GRAY),", "RichText::new(label)", ".size(14.0)", ".strong()", ".color(BLUE),", "RichText::new(total)", ".size(12.0)", ".strong()", ".color(RED),"].iter().enumerate() {
+            code.push_str(&format!("{indent}{line}\n"));
+            assert!(detector.check(&code).is_none(), "line {index}");
+        }
+        let looping = format!("{indent}Let me read the file again and then decide what to do next with it.\n").repeat(9);
+        assert!(detector.check(&looping).is_some());
     }
 
     #[test]

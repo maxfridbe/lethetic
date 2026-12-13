@@ -337,9 +337,8 @@ pub struct ContextManager {
     /// Low-water mark a compaction trims history down to (see `compact`).
     /// `None`: 11/16 of `max_tokens` (55% of the window at the 80% budget).
     pub(crate) compact_target_tokens: Option<usize>,
-    /// Send earlier `<think>` reasoning back to the model. Without it a model
-    /// cannot see what it worked out one tool call ago and designs the same
-    /// step again every turn.
+    /// Send earlier `<think>` reasoning back to the model (off by default, see
+    /// `Config::replay_thinking`).
     pub(crate) replay_thinking: bool,
     pub(crate) messages: Vec<Message>,
     pub(crate) system_prompt: Option<String>,
@@ -962,13 +961,22 @@ impl ContextManager {
             .enumerate()
             .map(|(index, message)| {
                 let tokens = estimate_message_tokens(message);
-                if index >= sent_from {
+                if index >= sent_from && !self.was_cut_off(index) {
                     tokens
                 } else {
                     tokens.saturating_sub(thinking_tokens(message))
                 }
             })
             .collect()
+    }
+
+    /// Whether the reply at `index` was cut off for repeating itself. Its
+    /// reasoning is never sent back: the model would carry on in that style.
+    pub(crate) fn was_cut_off(&self, index: usize) -> bool {
+        self.messages[index].role == "assistant"
+            && self.messages.get(index + 1).is_some_and(|next| {
+                next.role == "user" && crate::auto_continue::is_loop_cut_message(&next.content)
+            })
     }
 
     /// Index of the first message whose reasoning is sent; everything before
@@ -981,7 +989,15 @@ impl ContextManager {
             return self.messages.len();
         }
         let limit = self.max_tokens / 4;
-        let sizes: Vec<usize> = self.messages.iter().map(thinking_tokens).collect();
+        let sizes: Vec<usize> = (0..self.messages.len())
+            .map(|index| {
+                if self.was_cut_off(index) {
+                    0
+                } else {
+                    thinking_tokens(&self.messages[index])
+                }
+            })
+            .collect();
         let (mut first, mut kept) = (0, 0_usize);
         for (index, size) in sizes.iter().enumerate() {
             kept = kept.saturating_add(*size);

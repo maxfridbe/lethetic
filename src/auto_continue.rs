@@ -151,6 +151,10 @@ pub fn loop_cut_message(count: u32, max: u32) -> String {
     )
 }
 
+pub fn is_loop_cut_message(message: &str) -> bool {
+    message.starts_with(MESSAGE_PREFIX) && message.contains("cut off because it was repeating itself")
+}
+
 /// What to do after a turn without tool calls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decision {

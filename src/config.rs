@@ -616,8 +616,8 @@ pub struct Config {
     #[serde(default)]
     pub fresh_session_per_step: Option<bool>,
     /// Send the model's earlier reasoning back with each request (see
-    /// `ContextManager::replay_thinking`). Default: on for models of the
-    /// `qwen3` parser, whose chat format keeps it, off otherwise.
+    /// `ContextManager::replay_thinking`). Default off: measured on qwen4 it
+    /// made replies many times longer and brought no edit sooner.
     #[serde(default)]
     pub replay_thinking: Option<bool>,
     /// A todo item that changes what the user sees on screen is verified only
@@ -678,9 +678,7 @@ impl Config {
     /// servers take it this way; the Claude proxy has its own signed replay.
     pub fn replay_thinking(&self) -> bool {
         self.active_connection_kind() == ConnectionKind::OpenAiChatCompletions
-            && self
-                .replay_thinking
-                .unwrap_or_else(|| self.active_parser() == "qwen3")
+            && self.replay_thinking.unwrap_or(false)
     }
 
     pub fn check_timeout(&self) -> std::time::Duration {

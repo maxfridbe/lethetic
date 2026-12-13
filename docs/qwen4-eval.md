@@ -67,3 +67,18 @@ Three "text-only stops" at 10:17, 10:34 and 10:38 were false-positive loop-detec
 
 - "Pinned contract survives a real compaction" is unverified.
 - prompt-eval ambiguous-extend rerun with the restate pause working (2-3 runs per variant) is not done; docs/prompt-eval.md is unchanged.
+
+### PictureFrame calendar views and swipe (2026-12-12)
+
+Task: Day, Week, Month and Year views with swipe between periods, in the existing theme. Result: `7b20377` on `calendar-views`. Supervisor's own checks on it: release build, 15/15 tests, web build and Android check pass; clippy warning counts equal those before the calendar work (`36a7e72`). Driven by mouse under Xvfb: all four views legible at 1280x720, 1280x800 and 1920x1080; the chosen date survives view changes; swipes settle from the correct side (observed in Month view), short swipes spring back. Not tested: a real touch screen, Android or a browser at run time.
+
+| | First version and corrections (7eeb303 and earlier) | Last three fixes (961d1be) |
+|---|---|---|
+| Model turns | 604 | 170 |
+| Output tokens | 742K | 333K over 95 minutes |
+| Visual faults reported as fine by qwen4 | 3 (Year view, date pill, swipe direction) | 0 found by the supervisor |
+
+- Code is sound once the fault is named; its own visual judgement was the weak point. With screenshots required, qwen4 found leftover overlapping names in the Year view itself.
+- The swipe step took 46 minutes, mostly repeated reading of egui sources and re-planning.
+- Reviews with several pictures failed on a nextcuda fault (fixed in nextcuda 988fce9). qwen4 then passed one picture per item, so those reviews covered one window size only.
+- Replaying all reasoning was tried in 961d1be and made replies longer; off by default since (numbers in native-reference.md).

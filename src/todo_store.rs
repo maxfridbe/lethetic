@@ -343,7 +343,16 @@ impl TodoStore {
     }
 
     pub fn parse_todos(value: &serde_json::Value) -> Result<Vec<TodoItem>, TodoStoreError> {
-        let todos = serde_json::from_value::<Vec<TodoItem>>(value.clone()).map_err(|error| {
+        // Models sometimes put the call's own arguments inside the items.
+        let mut value = value.clone();
+        for item in value.as_array_mut().into_iter().flatten() {
+            if let Some(item) = item.as_object_mut() {
+                for stray in ["tool_call_id", "todo_id", "description"] {
+                    item.remove(stray);
+                }
+            }
+        }
+        let todos = serde_json::from_value::<Vec<TodoItem>>(value).map_err(|error| {
             TodoStoreError::new(
                 TodoStoreErrorCode::Invalid,
                 format!("Invalid todo list: {error}"),
@@ -753,6 +762,13 @@ mod tests {
             check: check.map(str::to_string),
             ..item(id, id)
         }
+    }
+
+    #[test]
+    fn call_arguments_inside_an_item_are_ignored_and_other_fields_refused() {
+        let item = |key: &str| serde_json::json!([{"id": "a", "content": "a", "status": "pending", "priority": "low", key: "x"}]);
+        assert_eq!(TodoStore::parse_todos(&item("tool_call_id")).unwrap().len(), 1);
+        assert!(TodoStore::parse_todos(&item("chek")).is_err());
     }
 
     #[test]
