@@ -1423,8 +1423,10 @@ mod tests {
         let workspace = workspace.path().canonicalize().unwrap();
         let sentinel = workspace.join("must-not-exist");
         let runtime = crate::tool_runtime::ToolRuntime::headless(workspace.clone());
+        // `single` rejects a batch; the default (`sequential`) runs it.
         let config = Config {
             context_size: 100_000,
+            tool_calls: crate::tool_call_mode::ToolCallMode::Single,
             ..Default::default()
         };
         let calls = vec![

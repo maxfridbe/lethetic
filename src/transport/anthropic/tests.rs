@@ -77,8 +77,12 @@ fn normalizes_proxy_urls() {
 
 #[test]
 fn builds_native_request_and_removes_synthetic_tool_id() {
+    let single = Config {
+        tool_calls: crate::tool_call_mode::ToolCallMode::Single,
+        ..config()
+    };
     let body = build_request(
-        &config(),
+        &single,
         &[Message::system("system"), Message::user("hello")],
         &[tool()],
         100,
@@ -1140,4 +1144,17 @@ fn out_of_order_tool_delta_never_authorizes_a_tool() {
         event,
         StreamEvent::ToolCalls { .. } | StreamEvent::Done { .. }
     )));
+}
+
+#[test]
+fn sequential_default_allows_parallel_tool_use() {
+    let body = build_request(
+        &config(),
+        &[Message::system("system"), Message::user("hello")],
+        &[tool()],
+        100,
+        true,
+    )
+    .unwrap();
+    assert_eq!(body["tool_choice"]["disable_parallel_tool_use"], false);
 }
