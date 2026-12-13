@@ -42,6 +42,43 @@ function requestJson(init: RequestInit | undefined): unknown {
   return JSON.parse(body);
 }
 
+/**
+ * The token is never sent: /auth carries an HMAC of salt, time and origin
+ * keyed by the token (web/src/stored-token.ts). Check that it is one.
+ */
+async function assertTokenProof(init: RequestInit | undefined, token: string): Promise<void> {
+  const body = requestJson(init);
+  assert.ok(isRecord(body) && Object.keys(body).length === 1, "body is not only a proof");
+  const proof = body["proof"];
+  assert.ok(isRecord(proof), "body has no proof");
+  const { salt, time, hmac } = proof;
+  assert.ok(typeof salt === "string" && /^[0-9a-f]{32}$/.test(salt), "salt");
+  assert.ok(typeof time === "number" && Math.abs(time - Date.now() / 1000) < 300, "time");
+  const encoder = new TextEncoder();
+  const key = await globalThis.crypto.subtle.importKey(
+    "raw",
+    encoder.encode(token),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"],
+  );
+  const mac = await globalThis.crypto.subtle.sign(
+    "HMAC",
+    key,
+    encoder.encode(`${salt}.${time}.${origin}`),
+  );
+  const expected = Array.from(new Uint8Array(mac), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  assert.equal(hmac, expected);
+  assert.equal(JSON.stringify(body).includes(token), false);
+}
+
+/** Let the WebCrypto work behind a proof (real async, not fake timers) finish. */
+async function settleUntil(done: () => boolean): Promise<void> {
+  for (let turn = 0; turn < 1_000 && !done(); turn += 1) {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+}
+
 function sessionResponse(proof: string): FakeResponse {
   return {
     ok: true,
@@ -314,9 +351,7 @@ test("authentication uses browser CORS mode under no-referrer", async () => {
     assert.deepEqual(captured.init?.headers, {
       "Content-Type": "application/json",
     });
-    assert.deepEqual(requestJson(captured.init), {
-      token: "test-controller-token",
-    });
+    await assertTokenProof(captured.init, "test-controller-token");
     assert.equal(
       Object.keys(captured.init?.headers ?? {}).some(
         (name) => name.toLocaleLowerCase() === "origin",
@@ -632,11 +667,10 @@ test("token authentication retries retryable bootstrap failures", async () => {
     assert.deepEqual(timers.delays(), [1_000]);
 
     assert.equal(await timers.runNext(), 1_000);
+    await settleUntil(() => calls.length === 2 && sockets.length === 1);
     assert.equal(calls.length, 2);
     assert.equal(nth(calls, 1).input, "/auth");
-    assert.deepEqual(requestJson(nth(calls, 1).init), {
-      token: "retryable-controller-token",
-    });
+    await assertTokenProof(nth(calls, 1).init, "retryable-controller-token");
     assert.equal(sockets.length, 1);
     assert.equal(nth(sockets, 0).protocol, firstProof);
   });

@@ -22,6 +22,9 @@ interface NodeProcess {
 
 declare var process: NodeProcess;
 
+/** Runs after pending I/O callbacks (WebCrypto results arrive that way). */
+declare function setImmediate(callback: () => void): unknown;
+
 declare var Buffer: {
   from(data: string, encoding: "base64"): Uint8Array;
 };
