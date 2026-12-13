@@ -351,7 +351,7 @@ async fn ready_provider_event_is_drained_before_cancellation() {
     cancellation.cancel();
     let (tx, _rx) = mpsc::unbounded_channel();
 
-    match poll_provider_stream(&mut stream, &cancellation, &tx).await {
+    match poll_provider_stream(&mut stream, &cancellation, &tx, &mut 0).await {
         ProviderStreamPoll::Event(Some(transport::StreamEvent::UsageUpdate(actual))) => {
             assert_eq!(actual, usage);
         }
@@ -1850,4 +1850,27 @@ async fn live_environment_compaction_retains_latest_user_correction() {
         summary.contains("734829") && summary.contains("weather-report.txt"),
         "live summary lost the latest correction"
     );
+}
+
+/// A provider that always has buffered events (it sends faster than we consume)
+/// must not starve Stop: only a bounded number of ready events is drained.
+#[tokio::test]
+async fn cancellation_is_not_starved_by_an_always_ready_provider_stream() {
+    let mut stream: transport::EventStream = Box::pin(futures_util::stream::repeat_with(|| {
+        transport::StreamEvent::TextDelta("x".to_string())
+    }));
+    let token = CancellationToken::new();
+    token.cancel();
+    let (tx, _rx) = mpsc::unbounded_channel::<StreamEvent>();
+    let mut drained = 0;
+    let mut events = 0;
+    loop {
+        match poll_provider_stream(&mut stream, &token, &tx, &mut drained).await {
+            ProviderStreamPoll::Event(Some(_)) => events += 1,
+            ProviderStreamPoll::Cancelled => break,
+            _ => panic!("unexpected poll result"),
+        }
+        assert!(events <= 1_000, "Stop was starved by a ready stream");
+    }
+    assert_eq!(events, MAX_EVENTS_DRAINED_AFTER_CANCEL);
 }

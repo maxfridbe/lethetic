@@ -502,17 +502,31 @@ enum ProviderStreamPoll {
     ReceiverClosed,
 }
 
+/// Events already buffered when Stop arrives are still drained, so a late usage
+/// update is not lost. The drain is bounded: a provider that sends faster than we
+/// consume always has another event ready, and without a bound Stop would wait
+/// for the entire reply (about 70 s observed against a local server).
+const MAX_EVENTS_DRAINED_AFTER_CANCEL: u32 = 64;
+
 async fn poll_provider_stream(
     stream: &mut transport::EventStream,
     token: &CancellationToken,
     tx: &mpsc::UnboundedSender<StreamEvent>,
+    drained_after_cancel: &mut u32,
 ) -> ProviderStreamPoll {
-    tokio::select! {
+    if *drained_after_cancel >= MAX_EVENTS_DRAINED_AFTER_CANCEL {
+        return ProviderStreamPoll::Cancelled;
+    }
+    let polled = tokio::select! {
         biased;
         _ = tx.closed() => ProviderStreamPoll::ReceiverClosed,
         event = stream.next() => ProviderStreamPoll::Event(event),
         _ = token.cancelled() => ProviderStreamPoll::Cancelled,
+    };
+    if matches!(polled, ProviderStreamPoll::Event(_)) && token.is_cancelled() {
+        *drained_after_cancel += 1;
     }
+    polled
 }
 
 fn reasoning_segment_separator(
@@ -807,9 +821,17 @@ fn trigger_llm_request_with_surface_and_prepared_start_impl(
         let mut pending_tool_calls = Vec::new();
         let mut pending_provider_content = None;
         let mut assembled_content = String::new();
+        let mut drained_after_cancel = 0_u32;
 
         loop {
-            let event = match poll_provider_stream(&mut event_stream, &token, &log_tx).await {
+            let event = match poll_provider_stream(
+                &mut event_stream,
+                &token,
+                &log_tx,
+                &mut drained_after_cancel,
+            )
+            .await
+            {
                 ProviderStreamPoll::ReceiverClosed => {
                     drop(event_stream);
                     let accounting =

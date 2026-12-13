@@ -122,7 +122,8 @@ async function click(selector: string): Promise<void> {
   check(await evaluate(`(() => { const item = document.querySelector(${JSON.stringify(selector)}); if (!item || item.disabled) return false; item.click(); return true; })()`), "button unavailable");
 }
 async function clickText(text: string, selector = "button"): Promise<void> {
-  check(await evaluate(`(() => { const item = [...document.querySelectorAll(${JSON.stringify(selector)})].find(item => item.textContent.trim() === ${JSON.stringify(text)}); if (!item || item.disabled) return false; item.click(); return true; })()`), "button unavailable");
+  // Buttons start with a Nerd Font icon glyph (private-use code point) before the label.
+  check(await evaluate(`(() => { const item = [...document.querySelectorAll(${JSON.stringify(selector)})].find(item => item.textContent.replace(/[\\ue000-\\uf8ff\\u{f0000}-\\u{10fffd}]/gu, "").trim() === ${JSON.stringify(text)}); if (!item || item.disabled) return false; item.click(); return true; })()`), "button unavailable");
 }
 async function downloaded(filename: string): Promise<void> {
   stage = "download completion";
@@ -209,6 +210,8 @@ try {
     const params = event["params"];
     if (method === "Network.requestWillBeSent") {
       const parsed = new URL(stringField(params, "request", "url"));
+      // data: images (persona avatars) never leave the page, but newer Chrome reports them here.
+      if (parsed.protocol === "data:") return;
       // Never retain URL fragments, request headers, bodies or authentication proofs.
       requests.push({ origin: parsed.origin, path: parsed.pathname, method: stringField(params, "request", "method") });
     }
@@ -286,7 +289,7 @@ try {
     stage = "file download";
     await clickText("Download File");
     await downloaded("main.rs");
-    await until("![...document.querySelectorAll('button')].find(item => item.textContent.trim() === 'Download Folder').disabled", "download permit release");
+    await until("![...document.querySelectorAll('button')].find(item => item.textContent.replace(/[\\ue000-\\uf8ff\\u{f0000}-\\u{10fffd}]/gu, '').trim() === 'Download Folder').disabled", "download permit release");
     await clickText("Download Folder");
     await downloaded("src.zip");
     stage = "responsive pane layout";
