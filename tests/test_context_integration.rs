@@ -453,7 +453,10 @@ fn test_structured_tool_inputs_count_toward_trim_budget() {
     // the bulky input is elided instead.
     ctx.add_tool_message("call_1".to_string(), "run", "done");
     let roles: Vec<&str> = ctx.get_messages().iter().map(|m| m.role.as_str()).collect();
-    assert!(roles.is_empty() || roles == ["assistant", "tool"], "{roles:?}");
+    assert!(
+        roles.is_empty() || roles == ["assistant", "tool"],
+        "{roles:?}"
+    );
     assert!(
         ctx.prepare_api_context().estimated_tokens() <= 190,
         "large structured tool input must be budgeted when trimming the pair"
@@ -744,7 +747,11 @@ fn older_tool_outputs_are_shortened_only_by_compaction_and_blank_failed_turns_ar
     ctx.add_message("user", "continue");
     // Under budget nothing is rewritten: a request only ever extends the last one.
     let unchanged = ctx.prepare_api_context().into_messages();
-    assert!(unchanged.iter().all(|m| !m.content.text().contains("omitted")));
+    assert!(
+        unchanged
+            .iter()
+            .all(|m| !m.content.text().contains("omitted"))
+    );
     // A compaction shortens all but the newest six results, once, in the transcript.
     ctx.compact(1_000_000, 1_000_000);
     let messages = ctx.prepare_api_context().into_messages();

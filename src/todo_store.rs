@@ -446,7 +446,10 @@ impl TodoStore {
     }
 
     /// A reviewer rejected the item: back to `in_progress`, and counted.
-    pub fn record_failed_review(&self, reviewed: &TodoItem) -> Result<TodoSnapshot, TodoStoreError> {
+    pub fn record_failed_review(
+        &self,
+        reviewed: &TodoItem,
+    ) -> Result<TodoSnapshot, TodoStoreError> {
         self.record_verification(reviewed, false, "")?;
         self.root.verify()?;
         let _lock = self.acquire_lock()?;
@@ -767,7 +770,10 @@ mod tests {
     #[test]
     fn call_arguments_inside_an_item_are_ignored_and_other_fields_refused() {
         let item = |key: &str| serde_json::json!([{"id": "a", "content": "a", "status": "pending", "priority": "low", key: "x"}]);
-        assert_eq!(TodoStore::parse_todos(&item("tool_call_id")).unwrap().len(), 1);
+        assert_eq!(
+            TodoStore::parse_todos(&item("tool_call_id")).unwrap().len(),
+            1
+        );
         assert!(TodoStore::parse_todos(&item("chek")).is_err());
     }
 
@@ -793,7 +799,9 @@ mod tests {
         assert_eq!(verified.todos[0].status, TodoStatus::Verified);
         // Re-sending the list keeps the verdict, whichever status is named.
         for status in [TodoStatus::Completed, TodoStatus::Verified] {
-            let kept = store.replace_current(vec![with("a", status, None)]).unwrap();
+            let kept = store
+                .replace_current(vec![with("a", status, None)])
+                .unwrap();
             assert_eq!(kept.todos[0].status, TodoStatus::Verified);
             assert_eq!(kept.todos[0].evidence.as_deref(), Some("check passed"));
         }
@@ -825,7 +833,11 @@ mod tests {
             .replace_current(vec![with("a", TodoStatus::Pending, Some("cargo test"))])
             .unwrap();
         let replanned = store
-            .replace_current(vec![with("a", TodoStatus::InProgress, Some("cargo test -q"))])
+            .replace_current(vec![with(
+                "a",
+                TodoStatus::InProgress,
+                Some("cargo test -q"),
+            )])
             .unwrap();
         assert_eq!(check(&replanned), "cargo test -q");
         for (status, attempt) in [
@@ -836,7 +848,9 @@ mod tests {
             (TodoStatus::Cancelled, Some("true")),
             (TodoStatus::InProgress, Some("true")),
         ] {
-            let stored = store.replace_current(vec![with("a", status, attempt)]).unwrap();
+            let stored = store
+                .replace_current(vec![with("a", status, attempt)])
+                .unwrap();
             assert_eq!(check(&stored), "cargo test -q", "{status:?} {attempt:?}");
             assert_eq!(stored.todos[0].status, status);
         }
@@ -847,7 +861,11 @@ mod tests {
             .replace_current(vec![item("b", "b"), with("a", TodoStatus::Cancelled, None)])
             .unwrap();
         assert_eq!(
-            store.replace_current(vec![item("b", "b")]).unwrap().todos.len(),
+            store
+                .replace_current(vec![item("b", "b")])
+                .unwrap()
+                .todos
+                .len(),
             1
         );
     }
@@ -883,7 +901,11 @@ mod tests {
                 ..with("a", TodoStatus::InProgress, None)
             }])
             .unwrap();
-        assert!(store.record_verification(&before.todos[0], true, "ok").is_err());
+        assert!(
+            store
+                .record_verification(&before.todos[0], true, "ok")
+                .is_err()
+        );
     }
 
     #[test]

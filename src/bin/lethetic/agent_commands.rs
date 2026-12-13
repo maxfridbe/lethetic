@@ -5,9 +5,9 @@
 use lethetic::agentmode::{self, AgentCommand, AgentCommandKind, Snapshot};
 use serde_json::json;
 
+use crate::context::RuntimeContext;
 use lethetic::app::AppEventOutcome;
 use lethetic::interaction_watch::Pending;
-use crate::context::RuntimeContext;
 
 pub(crate) fn snapshot(context: &RuntimeContext<'_>) -> Snapshot {
     let app = &*context.app;
@@ -51,7 +51,10 @@ pub(crate) async fn process_agent_command(cmd: AgentCommand, context: &mut Runti
             } else if context.app.is_asking_user {
                 fail("asking", "a question is pending; send an answer message");
             } else if !context.app.is_fully_idle() {
-                fail("busy", "wait for prompt_done (or send cancel) before a new prompt");
+                fail(
+                    "busy",
+                    "wait for prompt_done (or send cancel) before a new prompt",
+                );
             } else {
                 let _ = context
                     .dispatch_app_event(AppEventOutcome::SendPrompt(text))

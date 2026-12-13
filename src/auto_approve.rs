@@ -48,7 +48,13 @@ fn dangerous_rm(command: &str) -> bool {
             if arg.starts_with('-') {
                 recursive |= arg == "--recursive"
                     || (!arg.starts_with("--") && (arg.contains('r') || arg.contains('R')));
-            } else if arg.starts_with('/') || arg.starts_with('~') || arg.starts_with('$') || arg.contains("..") || arg == "*" || arg == "." {
+            } else if arg.starts_with('/')
+                || arg.starts_with('~')
+                || arg.starts_with('$')
+                || arg.contains("..")
+                || arg == "*"
+                || arg == "."
+            {
                 outside = true;
             }
         }
@@ -60,7 +66,9 @@ fn dangerous_rm(command: &str) -> bool {
 }
 
 fn path_outside(path: &str, cwd: &str) -> bool {
-    path.contains("..") || path.starts_with('~') || (path.starts_with('/') && !path.starts_with(cwd))
+    path.contains("..")
+        || path.starts_with('~')
+        || (path.starts_with('/') && !path.starts_with(cwd))
 }
 
 /// `Some(reason)` when the call must be approved manually despite `auto_approve`.
@@ -106,7 +114,10 @@ pub fn needs_manual_approval(
         for key in ["path", "file_path", "filePath", "dir", "directory"] {
             if let Some(path) = object.get(key).and_then(Value::as_str)
                 && path_outside(path, cwd)
-                && !matches!(name, "read_file" | "read_file_lines" | "read_folder" | "glob" | "search_text")
+                && !matches!(
+                    name,
+                    "read_file" | "read_file_lines" | "read_folder" | "glob" | "search_text"
+                )
             {
                 return Some(format!("{name} writes outside the project ({path})"));
             }
@@ -121,7 +132,12 @@ mod tests {
     use serde_json::json;
 
     fn shell(command: &str) -> Option<String> {
-        needs_manual_approval("run_shell_command", &json!({ "command": command }), "/home/u/proj", &[])
+        needs_manual_approval(
+            "run_shell_command",
+            &json!({ "command": command }),
+            "/home/u/proj",
+            &[],
+        )
     }
 
     #[test]
@@ -161,12 +177,22 @@ mod tests {
 
     #[test]
     fn blocks_file_tools_outside_the_project_and_honors_extra_patterns() {
-        let call = |path: &str| needs_manual_approval("write_file", &json!({"path": path}), "/home/u/proj", &[]);
+        let call = |path: &str| {
+            needs_manual_approval("write_file", &json!({"path": path}), "/home/u/proj", &[])
+        };
         assert!(call("src/main.rs").is_none());
         assert!(call("/home/u/proj/src/main.rs").is_none());
         assert!(call("/etc/passwd").is_some());
         assert!(call("../x").is_some());
         let extra = vec!["forbidden".to_string()];
-        assert!(needs_manual_approval("run_shell_command", &json!({"command": "echo forbidden"}), "/p", &extra).is_some());
+        assert!(
+            needs_manual_approval(
+                "run_shell_command",
+                &json!({"command": "echo forbidden"}),
+                "/p",
+                &extra
+            )
+            .is_some()
+        );
     }
 }

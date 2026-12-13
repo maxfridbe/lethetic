@@ -200,7 +200,11 @@ async fn announcement_stop_is_continued_and_the_counter_resets_after_a_tool_call
     .await;
     let run = result.unwrap();
     assert!(run.text.contains("Changed:"), "{}", run.text);
-    assert_eq!(bodies.len(), 4, "announce, tool call, empty stop, final answer");
+    assert_eq!(
+        bodies.len(),
+        4,
+        "announce, tool call, empty stop, final answer"
+    );
     assert!(auto_messages(&bodies[0]).is_empty());
     let tool_ran = bodies[2]["messages"]
         .as_array()
@@ -211,7 +215,10 @@ async fn announcement_stop_is_continued_and_the_counter_resets_after_a_tool_call
     // The announcement got continuation 1 of 3.
     let first = auto_messages(&bodies[1]);
     assert_eq!(first.len(), 1);
-    assert!(first[0].starts_with(PREFIX) && first[0].contains("(1/3)"), "{first:?}");
+    assert!(
+        first[0].starts_with(PREFIX) && first[0].contains("(1/3)"),
+        "{first:?}"
+    );
     // The tool call reset the counter: the empty stop is again 1/3, not 2/3.
     let after_tool = auto_messages(&bodies[3]);
     assert_eq!(after_tool.len(), 2, "{after_tool:?}");
@@ -223,7 +230,11 @@ async fn announcement_stop_is_continued_and_the_counter_resets_after_a_tool_call
         .position(|m| m.role == "user" && m.content.starts_with(PREFIX))
         .unwrap();
     assert_eq!(messages[index - 1].role, "assistant");
-    assert!(messages[index - 1].content.contains("Now rebuild the bundle"));
+    assert!(
+        messages[index - 1]
+            .content
+            .contains("Now rebuild the bundle")
+    );
     // Earlier requests are a prefix of later ones (history is only appended to).
     for pair in bodies.windows(2) {
         let before = pair[0]["messages"].as_array().unwrap();
@@ -249,11 +260,18 @@ async fn gives_up_after_max_consecutive_continuations() {
     )
     .await;
     let run = result.unwrap();
-    assert_eq!(bodies.len(), 3, "first try plus two continuations, then stop");
+    assert_eq!(
+        bodies.len(),
+        3,
+        "first try plus two continuations, then stop"
+    );
     assert!(run.text.contains("Let me check"));
     let auto = auto_messages(&bodies[2]);
     assert_eq!(auto.len(), 2);
-    assert!(auto[0].contains("(1/2)") && auto[1].contains("(2/2)"), "{auto:?}");
+    assert!(
+        auto[0].contains("(1/2)") && auto[1].contains("(2/2)"),
+        "{auto:?}"
+    );
 }
 
 #[tokio::test]
@@ -293,7 +311,10 @@ async fn no_continuation_when_todos_are_done_or_the_feature_is_off() {
 #[tokio::test]
 async fn a_question_to_the_user_is_not_continued() {
     let (result, bodies) = run(
-        vec![Reply::Text("Should I also update the README?"), Reply::Text("unused")],
+        vec![
+            Reply::Text("Should I also update the README?"),
+            Reply::Text("unused"),
+        ],
         TodoStatus::InProgress,
         Some(true),
         None,

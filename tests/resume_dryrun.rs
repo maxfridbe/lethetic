@@ -8,7 +8,10 @@ use lethetic::app::SessionState;
 use lethetic::context::{ContextManager, RequestFingerprint};
 
 fn env_usize(name: &str, default: usize) -> usize {
-    std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
 }
 
 #[test]
@@ -41,14 +44,16 @@ fn resume_dry_run() {
         first.messages().len(),
         first.estimated_tokens()
     );
-    if let Some(note) = context
-        .get_messages()
-        .iter()
-        .find(|m| m.content.starts_with(lethetic::context::COMPACTION_NOTE_PREFIX))
-    {
+    if let Some(note) = context.get_messages().iter().find(|m| {
+        m.content
+            .starts_with(lethetic::context::COMPACTION_NOTE_PREFIX)
+    }) {
         println!("  note: {}", note.content);
     }
-    assert!(first.estimated_tokens() <= budget, "first request fits the budget");
+    assert!(
+        first.estimated_tokens() <= budget,
+        "first request fits the budget"
+    );
     // The next request extends the first one.
     let first_fp = RequestFingerprint::of(first.messages());
     context.add_message("user", "dry-run: next turn");

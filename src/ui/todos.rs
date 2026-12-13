@@ -14,10 +14,7 @@ pub(super) fn render(f: &mut ratatui::Frame, app: &App, area: Rect) {
     }
     let theme = &app.theme;
     let todos = &app.todos.todos;
-    let active = todos
-        .iter()
-        .filter(|todo| todo.status.is_open())
-        .count();
+    let active = todos.iter().filter(|todo| todo.status.is_open()).count();
     let mut lines: Vec<Line> = Vec::new();
     if todos.is_empty() {
         lines.push(Line::from(Span::styled(

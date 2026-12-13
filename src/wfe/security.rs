@@ -508,7 +508,10 @@ impl PreparedSecurity {
         };
         if proof.salt.len() < 8
             || proof.salt.len() > 128
-            || !proof.salt.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            || !proof
+                .salt
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
             || proof.time.abs_diff(now_secs) > PROOF_WINDOW_SECS
         {
             return false;
@@ -516,7 +519,11 @@ impl PreparedSecurity {
         let message = format!("{}.{}.{}", proof.salt, proof.time, origin);
         let expected = hex_encode(&hmac_sha256(secret.expose().as_bytes(), message.as_bytes()));
         if proof.hmac.len() != expected.len()
-            || !bool::from(expected.as_bytes().ct_eq(proof.hmac.to_ascii_lowercase().as_bytes()))
+            || !bool::from(
+                expected
+                    .as_bytes()
+                    .ct_eq(proof.hmac.to_ascii_lowercase().as_bytes()),
+            )
         {
             return false;
         }
@@ -1141,7 +1148,8 @@ impl ProofReplayCache {
     /// True when the salt is new (and records it).
     pub fn admit(&mut self, salt: &str, now_secs: u64) -> bool {
         let horizon = PROOF_WINDOW_SECS * 2;
-        self.seen.retain(|_, at| now_secs.saturating_sub(*at) <= horizon);
+        self.seen
+            .retain(|_, at| now_secs.saturating_sub(*at) <= horizon);
         if self.seen.contains_key(salt) || self.seen.len() >= PROOF_CACHE_LIMIT {
             return false;
         }

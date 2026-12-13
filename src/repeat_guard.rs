@@ -100,13 +100,7 @@ impl RepeatGuard {
 
     /// Records a finished call; returns how many results in a row (with this
     /// one) were identical.
-    pub fn record(
-        &mut self,
-        tool: &str,
-        arguments: &Value,
-        result: &str,
-        is_error: bool,
-    ) -> usize {
+    pub fn record(&mut self, tool: &str, arguments: &Value, result: &str, is_error: bool) -> usize {
         self.refusals = 0;
         let hash = result_hash(result);
         let key = fingerprint(tool, arguments);

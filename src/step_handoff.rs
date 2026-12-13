@@ -89,29 +89,33 @@ pub fn lookups<'a>(
     let results: std::collections::HashMap<String, String> = messages
         .iter()
         .filter(|message| message.role == "tool" && !message.tool_result_is_error)
-        .filter_map(|message| crate::context::ContextManager::extract_tool_result_fields(&message.content))
+        .filter_map(|message| {
+            crate::context::ContextManager::extract_tool_result_fields(&message.content)
+        })
         .collect();
     for call in messages
         .iter()
         .flat_map(|message| message.tool_calls.iter().flatten())
     {
-        let Some(result) = results.get(&call.id) else { continue };
+        let Some(result) = results.get(&call.id) else {
+            continue;
+        };
         let arguments = &call.function.arguments;
         let text = |name: &str| arguments[name].as_str().unwrap_or("");
         let what = match call.function.name.as_str() {
             "read_file" | "read_file_lines" => {
                 let path = [text("path"), text("file_path")].concat();
-                match (arguments["start_line"].as_u64(), arguments["end_line"].as_u64()) {
+                match (
+                    arguments["start_line"].as_u64(),
+                    arguments["end_line"].as_u64(),
+                ) {
                     (Some(from), Some(to)) => format!("{path}:{from}-{to}"),
                     _ => path,
                 }
             }
-            "search_text" | "find_symbol" | "glob" => format!(
-                "{}{} in {}",
-                text("pattern"),
-                text("symbol"),
-                text("path")
-            ),
+            "search_text" | "find_symbol" | "glob" => {
+                format!("{}{} in {}", text("pattern"), text("symbol"), text("path"))
+            }
             "run_shell_command" if looks_outside(text("command"), cwd) => {
                 text("command").to_string()
             }
@@ -124,14 +128,19 @@ pub fn lookups<'a>(
             .lines()
             .map(str::trim)
             .find(|line| {
-                !line.is_empty() && !line.starts_with("EXIT_CODE:") && !line.ends_with("OUT:") && !line.ends_with("ERR:")
+                !line.is_empty()
+                    && !line.starts_with("EXIT_CODE:")
+                    && !line.ends_with("OUT:")
+                    && !line.ends_with("ERR:")
             })
             .unwrap_or("(nothing)");
         let line = format!("- {} → {}", one_line(&what, 240), one_line(found, 140));
         lines.retain(|known| *known != line);
         lines.push(line);
     }
-    lines.split_off(lines.len().saturating_sub(MAX_LOOKUPS)).join("\n")
+    lines
+        .split_off(lines.len().saturating_sub(MAX_LOOKUPS))
+        .join("\n")
 }
 
 fn one_line(text: &str, max: usize) -> String {
@@ -150,7 +159,12 @@ fn looks_outside(command: &str, cwd: &str) -> bool {
         && !command.contains("<<")
         && command.split(['|', ';', '&', '\n']).any(|part| {
             part.split(|c: char| c.is_whitespace() || matches!(c, '(' | '"' | '\''))
-                .any(|word| matches!(word, "grep" | "rg" | "sed" | "cat" | "head" | "find" | "awk"))
+                .any(|word| {
+                    matches!(
+                        word,
+                        "grep" | "rg" | "sed" | "cat" | "head" | "find" | "awk"
+                    )
+                })
                 && names_outside_path(part, cwd)
         })
 }
@@ -201,7 +215,9 @@ pub fn message(
     }
     if let Some(changes) = changes.map(str::trim).filter(|changes| !changes.is_empty()) {
         let changes: String = changes.chars().take(MAX_CHANGES_CHARS).collect();
-        text.push_str(&format!("\nFiles changed in step '{finished}':\n{changes}\n"));
+        text.push_str(&format!(
+            "\nFiles changed in step '{finished}':\n{changes}\n"
+        ));
     }
     if !lookups.is_empty() {
         text.push_str(&format!(
@@ -267,7 +283,14 @@ mod tests {
 
     #[test]
     fn the_message_carries_everything_the_next_step_needs() {
-        let text = message("a", "write a tool", &list(TodoStatus::Verified), Some("src/p.rs | 4"), "- /lib/x.rs:1-9 → fn x()", true);
+        let text = message(
+            "a",
+            "write a tool",
+            &list(TodoStatus::Verified),
+            Some("src/p.rs | 4"),
+            "- /lib/x.rs:1-9 → fn x()",
+            true,
+        );
         for part in [
             "write a tool",
             "a [verified] parse it",
@@ -294,17 +317,52 @@ mod tests {
             context.add_assistant_tool_call("", vec![call]);
             context.add_tool_message(id.to_string(), name, result);
         };
-        call("1", "run_shell_command", serde_json::json!({"command": "grep -rn max_click_dist ~/.cargo/registry/src/egui"}), "EXIT_CODE: 0\nSTDOUT:\ninput_state/mod.rs:41: max_click_dist: 6.0");
-        call("2", "read_file_lines", serde_json::json!({"path": "/opt/lib/a.rs", "start_line": 3, "end_line": 9}), "fn a()");
-        call("3", "read_file", serde_json::json!({"path": "/work/app/src/main.rs"}), "fn main()");
-        call("4", "run_shell_command", serde_json::json!({"command": "cat /tmp/x/y/log"}), "noise");
-        call("5", "run_shell_command", serde_json::json!({"command": "cargo build --manifest-path /opt/lib/z/Cargo.toml"}), "ok");
-        call("6", "run_shell_command", serde_json::json!({"command": "podman run -v ~/.cache/a/b:/opt/cargo/registry img cargo build 2>&1 | grep error"}), "error: x");
+        call(
+            "1",
+            "run_shell_command",
+            serde_json::json!({"command": "grep -rn max_click_dist ~/.cargo/registry/src/egui"}),
+            "EXIT_CODE: 0\nSTDOUT:\ninput_state/mod.rs:41: max_click_dist: 6.0",
+        );
+        call(
+            "2",
+            "read_file_lines",
+            serde_json::json!({"path": "/opt/lib/a.rs", "start_line": 3, "end_line": 9}),
+            "fn a()",
+        );
+        call(
+            "3",
+            "read_file",
+            serde_json::json!({"path": "/work/app/src/main.rs"}),
+            "fn main()",
+        );
+        call(
+            "4",
+            "run_shell_command",
+            serde_json::json!({"command": "cat /tmp/x/y/log"}),
+            "noise",
+        );
+        call(
+            "5",
+            "run_shell_command",
+            serde_json::json!({"command": "cargo build --manifest-path /opt/lib/z/Cargo.toml"}),
+            "ok",
+        );
+        call(
+            "6",
+            "run_shell_command",
+            serde_json::json!({"command": "podman run -v ~/.cache/a/b:/opt/cargo/registry img cargo build 2>&1 | grep error"}),
+            "error: x",
+        );
         let first = lookups(std::iter::empty(), context.get_messages(), "/work/app");
         assert_eq!(first.lines().count(), 2, "{first}");
-        assert!(first.contains("max_click_dist: 6.0") && first.contains("/opt/lib/a.rs:3-9 → fn a()"));
+        assert!(
+            first.contains("max_click_dist: 6.0") && first.contains("/opt/lib/a.rs:3-9 → fn a()")
+        );
         let handoff = message("a", "x", &list(TodoStatus::Verified), None, &first, false);
-        assert_eq!(lookups([handoff.as_str()].into_iter(), &[], "/work/app"), first);
+        assert_eq!(
+            lookups([handoff.as_str()].into_iter(), &[], "/work/app"),
+            first
+        );
     }
 
     #[test]

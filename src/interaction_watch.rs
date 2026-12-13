@@ -74,9 +74,7 @@ impl InteractionWatch {
         };
         let is_question = matches!(pending, Pending::Question { .. });
         match &mut self.wait {
-            Some(wait)
-                if wait.call_id == pending.call_id() && wait.is_question == is_question =>
-            {
+            Some(wait) if wait.call_id == pending.call_id() && wait.is_question == is_question => {
                 if reminder.is_none_or(|every| now.duration_since(wait.announced) < every) {
                     return None;
                 }
@@ -144,13 +142,19 @@ mod tests {
         assert!(body["rule"].as_str().unwrap().contains("config"));
         assert!(watch.observe(Some(&pending), at(299), every).is_none());
         let (event, body) = watch.observe(Some(&pending), at(300), every).unwrap();
-        assert_eq!((event, body["waiting_secs"].as_u64()), ("approval_reminder", Some(300)));
+        assert_eq!(
+            (event, body["waiting_secs"].as_u64()),
+            ("approval_reminder", Some(300))
+        );
         assert!(watch.observe(Some(&pending), at(301), every).is_none());
         let (_, body) = watch.observe(Some(&pending), at(650), every).unwrap();
         assert_eq!(body["waiting_secs"], 650);
         // The next approval is a new wait, even without a gap in between.
         let (event, body) = watch.observe(Some(&approval("b")), at(651), every).unwrap();
-        assert_eq!((event, body["waiting_secs"].as_u64()), ("approval_needed", Some(0)));
+        assert_eq!(
+            (event, body["waiting_secs"].as_u64()),
+            ("approval_needed", Some(0))
+        );
         assert!(watch.observe(None, at(652), every).is_none());
         assert!(watch.waiting().is_none());
     }
@@ -163,7 +167,10 @@ mod tests {
             call_id: "q".to_string(),
             question: "which?".to_string(),
         };
-        assert_eq!(watch.observe(Some(&question), start, None).unwrap().0, "question");
+        assert_eq!(
+            watch.observe(Some(&question), start, None).unwrap().0,
+            "question"
+        );
         assert!(
             watch
                 .observe(Some(&question), start + Duration::from_secs(90_000), None)

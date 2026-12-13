@@ -405,10 +405,7 @@ impl ContextManager {
     pub fn set_cwd(&mut self, cwd: String) {
         if self.cwd != cwd {
             self.cwd = cwd;
-            self.add_message(
-                "system",
-                &format!("{CWD_NOTE_PREFIX}{}", self.cwd),
-            );
+            self.add_message("system", &format!("{CWD_NOTE_PREFIX}{}", self.cwd));
         }
     }
 
@@ -1089,7 +1086,8 @@ impl ContextManager {
         // Drop whole turns from the front, down to the low-water mark.
         let mut earlier = 0_usize;
         self.messages.retain(|message| {
-            let note = message.role == "system" && message.content.starts_with(COMPACTION_NOTE_PREFIX);
+            let note =
+                message.role == "system" && message.content.starts_with(COMPACTION_NOTE_PREFIX);
             if note {
                 earlier = earlier.saturating_add(compaction_note_count(&message.content));
             }
@@ -1209,10 +1207,17 @@ fn elide_long_strings(value: &mut serde_json::Value, keep: usize) {
     match value {
         serde_json::Value::String(text) if text.len() > keep * 2 => {
             let head: String = text.chars().take(keep).collect();
-            *text = format!("{head}[... {} bytes elided to fit the context window ...]", text.len() - head.len());
+            *text = format!(
+                "{head}[... {} bytes elided to fit the context window ...]",
+                text.len() - head.len()
+            );
         }
-        serde_json::Value::Array(items) => items.iter_mut().for_each(|v| elide_long_strings(v, keep)),
-        serde_json::Value::Object(map) => map.values_mut().for_each(|v| elide_long_strings(v, keep)),
+        serde_json::Value::Array(items) => {
+            items.iter_mut().for_each(|v| elide_long_strings(v, keep))
+        }
+        serde_json::Value::Object(map) => {
+            map.values_mut().for_each(|v| elide_long_strings(v, keep))
+        }
         _ => {}
     }
 }

@@ -74,7 +74,10 @@ const MAX_SCREENSHOTS: usize = 6;
 pub fn is_screen_file(path: &str) -> bool {
     let path = path.to_ascii_lowercase();
     let mut words = path.split(|c: char| !c.is_ascii_alphanumeric());
-    if words.clone().any(|word| matches!(word, "test" | "tests" | "spec" | "docs")) {
+    if words
+        .clone()
+        .any(|word| matches!(word, "test" | "tests" | "spec" | "docs"))
+    {
         return false;
     }
     let extension = path.rsplit_once('.').map_or("", |(_, extension)| extension);
@@ -89,13 +92,32 @@ pub async fn changed_screen_files(cwd: &str, base: &str) -> Vec<String> {
     };
     let changed = git(
         cwd,
-        &["diff", "--name-only", "--relative", "--no-ext-diff", &base, "--", ".", NOT_OURS],
+        &[
+            "diff",
+            "--name-only",
+            "--relative",
+            "--no-ext-diff",
+            &base,
+            "--",
+            ".",
+            NOT_OURS,
+        ],
     )
     .await
     .unwrap_or_default();
-    let new = git(cwd, &["ls-files", "--others", "--exclude-standard", "--", ".", NOT_OURS])
-        .await
-        .unwrap_or_default();
+    let new = git(
+        cwd,
+        &[
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "--",
+            ".",
+            NOT_OURS,
+        ],
+    )
+    .await
+    .unwrap_or_default();
     changed
         .lines()
         .chain(new.lines())
@@ -196,8 +218,7 @@ pub async fn run_check(
 ) -> CheckOutcome {
     let _ = tx.send(StreamEvent::ToolProgress(format!("Checking: {command}")));
     let token = cancellation.child_token();
-    let run =
-        crate::tools::run_shell_command::execute(command, cwd, token.clone(), tx.clone());
+    let run = crate::tools::run_shell_command::execute(command, cwd, token.clone(), tx.clone());
     tokio::pin!(run);
     let (output, timed_out) = tokio::select! {
         (output, _) = &mut run => (output, false),
@@ -208,9 +229,7 @@ pub async fn run_check(
     };
     let report = keep_end(&output, MAX_REPORT_BYTES);
     CheckOutcome {
-        passed: !timed_out
-            && !cancellation.is_cancelled()
-            && output.starts_with("EXIT_CODE: 0\n"),
+        passed: !timed_out && !cancellation.is_cancelled() && output.starts_with("EXIT_CODE: 0\n"),
         report: if timed_out {
             format!("Timed out after {} s.\n{report}", timeout.as_secs())
         } else {
@@ -244,10 +263,32 @@ async fn git(cwd: &str, args: &[&str]) -> Option<String> {
 /// Files changed since `base` (committed or not), one per line, and commits.
 pub async fn change_summary(cwd: &str, base: &str) -> Option<String> {
     let base = resolve_base(cwd, base).await?;
-    let mut out = git(cwd, &["diff", "--stat=100", "--no-ext-diff", &base, "--", ".", NOT_OURS]).await?;
-    let untracked = git(cwd, &["ls-files", "--others", "--exclude-standard", "--", ".", NOT_OURS])
-        .await
-        .unwrap_or_default();
+    let mut out = git(
+        cwd,
+        &[
+            "diff",
+            "--stat=100",
+            "--no-ext-diff",
+            &base,
+            "--",
+            ".",
+            NOT_OURS,
+        ],
+    )
+    .await?;
+    let untracked = git(
+        cwd,
+        &[
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "--",
+            ".",
+            NOT_OURS,
+        ],
+    )
+    .await
+    .unwrap_or_default();
     for file in untracked.lines().take(50) {
         out.push_str(&format!(" {file} (new, not in git)\n"));
     }
@@ -261,9 +302,12 @@ pub async fn change_summary(cwd: &str, base: &str) -> Option<String> {
 
 async fn resolve_base(cwd: &str, base: &str) -> Option<String> {
     let base = if base.is_empty() { "HEAD" } else { base };
-    git(cwd, &["rev-parse", "--verify", &format!("{base}^{{commit}}")])
-        .await
-        .map(|commit| commit.trim().to_string())
+    git(
+        cwd,
+        &["rev-parse", "--verify", &format!("{base}^{{commit}}")],
+    )
+    .await
+    .map(|commit| commit.trim().to_string())
 }
 
 /// What the reviewer sees of the work: the file list and as much of the diff
@@ -278,7 +322,16 @@ pub async fn step_diff(cwd: &str, base: &str, max_bytes: usize) -> String {
     }
     let diff = git(
         cwd,
-        &["diff", "--no-ext-diff", "--no-textconv", "--no-color", &commit, "--", ".", NOT_OURS],
+        &[
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            &commit,
+            "--",
+            ".",
+            NOT_OURS,
+        ],
     )
     .await
     .unwrap_or_default();
@@ -423,18 +476,34 @@ mod tests {
             &channel(),
         )
         .await;
-        assert!(!bad.passed && bad.report.contains("EXIT_CODE: 3") && bad.report.contains("broken"));
-        let slow = run_check("sleep 30", cwd, Duration::from_millis(200), &token, &channel()).await;
+        assert!(
+            !bad.passed && bad.report.contains("EXIT_CODE: 3") && bad.report.contains("broken")
+        );
+        let slow = run_check(
+            "sleep 30",
+            cwd,
+            Duration::from_millis(200),
+            &token,
+            &channel(),
+        )
+        .await;
         assert!(!slow.passed && slow.report.contains("Timed out"));
         token.cancel();
-        assert!(!run_check("true", cwd, limit, &token, &channel()).await.passed);
+        assert!(
+            !run_check("true", cwd, limit, &token, &channel())
+                .await
+                .passed
+        );
     }
 
     #[test]
     fn verdict_comes_from_the_last_verdict_line() {
         assert_eq!(parse_verdict("ok\nVERDICT: PASS"), Some(true));
         assert_eq!(parse_verdict("**Verdict: FAIL**\n"), Some(false));
-        assert_eq!(parse_verdict("VERDICT: PASS\nno wait\nVERDICT: FAIL"), Some(false));
+        assert_eq!(
+            parse_verdict("VERDICT: PASS\nno wait\nVERDICT: FAIL"),
+            Some(false)
+        );
         assert_eq!(parse_verdict("looks good to me"), None);
         assert_eq!(parse_verdict("VERDICT: PASS or VERDICT: FAIL"), None);
         assert_eq!(parse_verdict("<think>VERDICT: PASS</think>I ran out"), None);
@@ -442,17 +511,36 @@ mod tests {
 
     #[test]
     fn screen_files_are_recognised_by_path() {
-        for path in ["src/calendar_ui.rs", "web/index.html", "src/ui/todos.rs", "app/Main.TSX", "a/theme.rs"] {
+        for path in [
+            "src/calendar_ui.rs",
+            "web/index.html",
+            "src/ui/todos.rs",
+            "app/Main.TSX",
+            "a/theme.rs",
+        ] {
             assert!(is_screen_file(path), "{path}");
         }
-        for path in ["src/build.rs", "src/review.rs", "docs/a.html", "tests/ui_test.rs", "ui/README.md"] {
+        for path in [
+            "src/build.rs",
+            "src/review.rs",
+            "docs/a.html",
+            "tests/ui_test.rs",
+            "ui/README.md",
+        ] {
             assert!(!is_screen_file(path), "{path}");
         }
     }
 
     #[test]
     fn vacuous_checks_are_recognised() {
-        for check in ["true", " : ", "exit 0", "echo done", "cargo test || true", "make; true"] {
+        for check in [
+            "true",
+            " : ",
+            "exit 0",
+            "echo done",
+            "cargo test || true",
+            "make; true",
+        ] {
             assert!(check_is_vacuous(check), "{check}");
         }
         for check in ["cargo test", "echo $(make)", "test -f x", "echo a | grep b"] {
@@ -464,7 +552,11 @@ mod tests {
     async fn the_diff_covers_commits_edits_and_new_files_since_the_step_started() {
         let dir = tempfile::tempdir().unwrap();
         let cwd = dir.path().to_str().unwrap();
-        assert!(step_diff(cwd, "", 1000).await.contains("No diff is available"));
+        assert!(
+            step_diff(cwd, "", 1000)
+                .await
+                .contains("No diff is available")
+        );
         let sh = |script: &str| {
             let status = std::process::Command::new("sh")
                 .args(["-c", script])
@@ -475,11 +567,15 @@ mod tests {
             assert!(status.success(), "{script}");
         };
         const COMMIT: &str = "git add -A && git -c user.name=t -c user.email=t@t commit -qm";
-        sh(&format!("git init -q && echo one > a && echo x > b && {COMMIT} start"));
+        sh(&format!(
+            "git init -q && echo one > a && echo x > b && {COMMIT} start"
+        ));
         let base = head_commit(cwd).await.unwrap();
         sh("mkdir .lethetic && echo s > .lethetic/todos.lock");
         assert!(step_diff(cwd, &base, 1000).await.contains("NO changes"));
-        sh(&format!("rm -r .lethetic && echo two > a && {COMMIT} step && echo y > b && echo z > c"));
+        sh(&format!(
+            "rm -r .lethetic && echo two > a && {COMMIT} step && echo y > b && echo z > c"
+        ));
         let diff = step_diff(cwd, &base, 10_000).await;
         for part in ["+two", "+y", " c (new, not in git)", "step"] {
             assert!(diff.contains(part), "{part} missing in {diff}");
@@ -489,14 +585,32 @@ mod tests {
 
     #[test]
     fn the_reviewer_sees_task_step_check_and_diff() {
-        let mut item = TodoItem::new("a", "add the flag", TodoStatus::InProgress, TodoPriority::High);
+        let mut item = TodoItem::new(
+            "a",
+            "add the flag",
+            TodoStatus::InProgress,
+            TodoPriority::High,
+        );
         item.check = Some("cargo test flag".to_string());
         let outcome = CheckOutcome {
             passed: true,
             report: "EXIT_CODE: 0".to_string(),
         };
-        let prompt = review_prompt("Deliverable: x", &item, Some(&outcome), "+flag", "", &Pictures::NotNeeded);
-        for part in ["Deliverable: x", "add the flag", "cargo test flag", "EXIT_CODE: 0", "+flag"] {
+        let prompt = review_prompt(
+            "Deliverable: x",
+            &item,
+            Some(&outcome),
+            "+flag",
+            "",
+            &Pictures::NotNeeded,
+        );
+        for part in [
+            "Deliverable: x",
+            "add the flag",
+            "cargo test flag",
+            "EXIT_CODE: 0",
+            "+flag",
+        ] {
             assert!(prompt.contains(part), "{part}");
         }
     }
@@ -505,6 +619,8 @@ mod tests {
     fn long_reports_keep_the_exit_code_and_the_end() {
         let text = format!("EXIT_CODE: 1\n{}\nerror: the cause", "é".repeat(10_000));
         let kept = keep_end(&text, 1000);
-        assert!(kept.len() < 1300 && kept.starts_with("EXIT_CODE: 1") && kept.ends_with("the cause"));
+        assert!(
+            kept.len() < 1300 && kept.starts_with("EXIT_CODE: 1") && kept.ends_with("the cause")
+        );
     }
 }

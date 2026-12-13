@@ -71,7 +71,10 @@ pub fn is_confirmation(answer: &str) -> bool {
         .next()
         .unwrap_or("")
         .to_ascii_lowercase();
-    matches!(first.as_str(), "confirm" | "confirmed" | "yes" | "approved" | "approve" | "ok" | "okay" | "lgtm")
+    matches!(
+        first.as_str(),
+        "confirm" | "confirmed" | "yes" | "approved" | "approve" | "ok" | "okay" | "lgtm"
+    )
 }
 
 #[cfg(test)]
@@ -86,7 +89,9 @@ mod tests {
     }
     #[test]
     fn formats_numbered_criteria() {
-        let t = format(&json!({"deliverable":"d","in_scope":"i","out_of_scope":"o","acceptance_criteria":["a","b"],"verification":"v"}));
+        let t = format(
+            &json!({"deliverable":"d","in_scope":"i","out_of_scope":"o","acceptance_criteria":["a","b"],"verification":"v"}),
+        );
         assert!(t.contains("1. a") && t.contains("2. b"));
     }
 }

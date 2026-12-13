@@ -143,7 +143,17 @@ async fn review(
         check = Some(outcome);
     }
     let focus = arguments["focus"].as_str().unwrap_or("");
-    judge(&store, &item, check.as_ref(), focus, cwd, cancellation, tx, reviewing).await
+    judge(
+        &store,
+        &item,
+        check.as_ref(),
+        focus,
+        cwd,
+        cancellation,
+        tx,
+        reviewing,
+    )
+    .await
 }
 
 /// Whether the item changes what the user sees, and the files that say so.
@@ -202,8 +212,7 @@ pub(super) async fn judge(
         reviewer.input_token_budget(),
     )
     .await;
-    let prompt =
-        step_verify::review_prompt(reviewing.task, item, check, &diff, focus, &pictures);
+    let prompt = step_verify::review_prompt(reviewing.task, item, check, &diff, focus, &pictures);
     let _ = tx.send(StreamEvent::ToolProgress(format!(
         "Reviewing '{id}' with {}",
         reviewer.model
@@ -313,13 +322,15 @@ mod tests {
             .collect();
         expected.sort();
         assert_eq!(names, expected);
-        for name in ["run_shell_command", "write_file", "review_step", "web_fetch", "todowrite"] {
+        for name in [
+            "run_shell_command",
+            "write_file",
+            "review_step",
+            "web_fetch",
+            "todowrite",
+        ] {
             assert!(
-                !crate::tools::is_tool_allowed(
-                    &config,
-                    crate::tools::ToolSurface::Headless,
-                    name
-                ),
+                !crate::tools::is_tool_allowed(&config, crate::tools::ToolSurface::Headless, name),
                 "{name}"
             );
         }

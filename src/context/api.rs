@@ -104,11 +104,15 @@ static LAST_PREFIX_REPORT: std::sync::Mutex<Option<PrefixReport>> = std::sync::M
 /// Record a request about to be sent for `session` and report how its prefix
 /// compares with that session's previous request.
 pub fn record_request_prefix(session: &str, fingerprint: RequestFingerprint) -> PrefixReport {
-    let mut previous = PREVIOUS_REQUESTS.lock().unwrap_or_else(|poison| poison.into_inner());
+    let mut previous = PREVIOUS_REQUESTS
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
     let map = previous.get_or_insert_with(Default::default);
     let report = fingerprint.compare(map.get(session));
     map.insert(session.to_string(), fingerprint);
-    *LAST_PREFIX_REPORT.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(report.clone());
+    *LAST_PREFIX_REPORT
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner()) = Some(report.clone());
     report
 }
 
@@ -781,7 +785,9 @@ fn render_file_entry(mode: ContextMode, path: &str, read: FileRead) -> String {
 
 fn omission_reason(read: FileRead) -> &'static str {
     match read {
-        FileRead::TooLarge => "too large to repeat here; read the lines you need with read_file_lines",
+        FileRead::TooLarge => {
+            "too large to repeat here; read the lines you need with read_file_lines"
+        }
         FileRead::Unavailable => "it is unavailable on disk",
         FileRead::Changed => "it changed while a bounded snapshot was read",
         FileRead::NonUtf8 => "it is not valid UTF-8",
@@ -867,7 +873,8 @@ fn user_message(content: &str, cwd: &str) -> Message {
     #[cfg(feature = "native")]
     {
         if content.contains("[[lethetic-image:") {
-            let (text, images) = crate::images::split_for_request(content, std::path::Path::new(cwd));
+            let (text, images) =
+                crate::images::split_for_request(content, std::path::Path::new(cwd));
             if !images.is_empty() {
                 return Message::user_with_pngs(text, &images);
             }

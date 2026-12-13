@@ -878,27 +878,47 @@ fn controller_proof_is_verified_with_time_window_replay_and_key_checks() {
 
     // valid
     let good = make(&token, "saltsalt1", now);
-    let proof = ControllerProof { salt: "saltsalt1", time: now, hmac: &good };
+    let proof = ControllerProof {
+        salt: "saltsalt1",
+        time: now,
+        hmac: &good,
+    };
     assert!(security.verify_controller_proof(&proof, origin, now, &mut replay));
     // replayed salt within the window
     assert!(!security.verify_controller_proof(&proof, origin, now + 5, &mut replay));
     // stale time
     let stale = make(&token, "saltsalt2", now - 120);
-    let proof = ControllerProof { salt: "saltsalt2", time: now - 120, hmac: &stale };
+    let proof = ControllerProof {
+        salt: "saltsalt2",
+        time: now - 120,
+        hmac: &stale,
+    };
     assert!(!security.verify_controller_proof(&proof, origin, now, &mut replay));
     // wrong key
     let wrong = make("not-the-token", "saltsalt3", now);
-    let proof = ControllerProof { salt: "saltsalt3", time: now, hmac: &wrong };
+    let proof = ControllerProof {
+        salt: "saltsalt3",
+        time: now,
+        hmac: &wrong,
+    };
     assert!(!security.verify_controller_proof(&proof, origin, now, &mut replay));
     // wrong origin
     let other = hex_encode(&hmac_sha256(
         token.as_bytes(),
         format!("saltsalt4.{now}.https://evil.example").as_bytes(),
     ));
-    let proof = ControllerProof { salt: "saltsalt4", time: now, hmac: &other };
+    let proof = ControllerProof {
+        salt: "saltsalt4",
+        time: now,
+        hmac: &other,
+    };
     assert!(!security.verify_controller_proof(&proof, origin, now, &mut replay));
     // a rejected proof did not consume its salt: the right proof still works
     let good4 = make(&token, "saltsalt4", now);
-    let proof = ControllerProof { salt: "saltsalt4", time: now, hmac: &good4 };
+    let proof = ControllerProof {
+        salt: "saltsalt4",
+        time: now,
+        hmac: &good4,
+    };
     assert!(security.verify_controller_proof(&proof, origin, now, &mut replay));
 }

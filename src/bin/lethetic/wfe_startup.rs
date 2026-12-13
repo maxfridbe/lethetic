@@ -456,9 +456,17 @@ async fn print_started_host(
                 })?;
                 writeln!(output, "Private controller URL: {}", bootstrap_url.as_str())?;
                 if lethetic::wfe::security::token_reused() {
-                    writeln!(output, "Controller token: same as last launch (persisted in {}; --rc-new-key rotates it)", lethetic::wfe::security::persisted_token_path(None).display())?;
+                    writeln!(
+                        output,
+                        "Controller token: same as last launch (persisted in {}; --rc-new-key rotates it)",
+                        lethetic::wfe::security::persisted_token_path(None).display()
+                    )?;
                 } else {
-                    writeln!(output, "Controller token: new, persisted in {} for later launches", lethetic::wfe::security::persisted_token_path(None).display())?;
+                    writeln!(
+                        output,
+                        "Controller token: new, persisted in {} for later launches",
+                        lethetic::wfe::security::persisted_token_path(None).display()
+                    )?;
                 }
                 writeln!(
                     output,

@@ -984,7 +984,9 @@ fn handle_main_input_key(app: &mut App, key: event::KeyEvent) -> AppEventOutcome
                 return AppEventOutcome::SendPrompt(app.prompt_with_pending_images(p));
             }
         }
-        KeyCode::Char('v') | KeyCode::Char('V') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+        KeyCode::Char('v') | KeyCode::Char('V')
+            if key.modifiers.contains(KeyModifiers::CONTROL) =>
+        {
             // Terminals cannot deliver image bytes; read the host clipboard instead.
             app.attach_clipboard_image();
             return AppEventOutcome::Continue;
@@ -1187,7 +1189,8 @@ impl App {
         #[cfg(feature = "native")]
         {
             let cwd = std::env::current_dir().unwrap_or_default();
-            let result = crate::images::clipboard_png().and_then(|png| crate::images::attach_bytes(&cwd, &png));
+            let result = crate::images::clipboard_png()
+                .and_then(|png| crate::images::attach_bytes(&cwd, &png));
             self.finish_image_attach(result);
         }
     }
@@ -1202,7 +1205,10 @@ impl App {
                     .iter()
                     .map(|(_, w, h)| crate::images::label(*w, *h))
                     .collect();
-                self.stop_reason = format!("{} attached; type a prompt and press Enter to send", labels.join(" "));
+                self.stop_reason = format!(
+                    "{} attached; type a prompt and press Enter to send",
+                    labels.join(" ")
+                );
             }
             Err(error) => self.stop_reason = format!("Image not attached: {error}"),
         }

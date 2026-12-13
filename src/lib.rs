@@ -1,4 +1,6 @@
 pub mod accounting;
+#[cfg(all(unix, feature = "native"))]
+pub mod agentmode;
 #[cfg(feature = "native")]
 pub mod app;
 #[cfg(feature = "native")]
@@ -31,9 +33,9 @@ pub mod headless;
 pub mod headless_session;
 pub mod icons;
 #[cfg(feature = "native")]
-pub mod interaction_watch;
-#[cfg(feature = "native")]
 pub mod images;
+#[cfg(feature = "native")]
+pub mod interaction_watch;
 pub mod llm_tokens;
 pub mod loop_detector;
 #[cfg(feature = "native")]
@@ -86,7 +88,5 @@ pub mod transport;
 #[cfg(feature = "native")]
 pub mod ui;
 pub mod watchers;
-#[cfg(all(unix, feature = "native"))]
-pub mod agentmode;
 #[cfg(feature = "native")]
 pub mod wfe;

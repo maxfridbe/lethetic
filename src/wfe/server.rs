@@ -15,8 +15,7 @@ use super::runtime::{
 };
 use super::security::{
     ControllerAuthenticationMode, ControllerProof, MAX_TOKEN_FILE_BYTES, PreparedSecurity,
-    ProofReplayCache, SecurityProfile,
-    WfeTarget, validate_concrete_ip,
+    ProofReplayCache, SecurityProfile, WfeTarget, validate_concrete_ip,
 };
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
 use axum::extract::{ConnectInfo, Path, Request, State};
@@ -873,7 +872,10 @@ async fn upload_image(
                 .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
             response
         }
-        Ok(Err(_)) => plain_response(StatusCode::BAD_REQUEST, "unsupported, corrupt or oversized image"),
+        Ok(Err(_)) => plain_response(
+            StatusCode::BAD_REQUEST,
+            "unsupported, corrupt or oversized image",
+        ),
         Err(_) => plain_response(StatusCode::INTERNAL_SERVER_ERROR, "server unavailable"),
     }
 }

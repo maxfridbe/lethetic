@@ -101,7 +101,9 @@ fn is_completion_report(text: &str) -> bool {
     text.lines().any(|line| {
         let line = line
             .trim()
-            .trim_start_matches(|c: char| matches!(c, '-' | '*' | '#' | '_' | '>') || c.is_whitespace())
+            .trim_start_matches(|c: char| {
+                matches!(c, '-' | '*' | '#' | '_' | '>') || c.is_whitespace()
+            })
             .to_ascii_lowercase();
         line.starts_with("changed:")
             || line.starts_with("verified:")
@@ -121,7 +123,10 @@ fn has_announce_sentence(text: &str) -> bool {
             if rest.starts_with("let me know") {
                 return false;
             }
-            if ANNOUNCE_STARTS.iter().any(|phrase| rest.starts_with(phrase)) {
+            if ANNOUNCE_STARTS
+                .iter()
+                .any(|phrase| rest.starts_with(phrase))
+            {
                 return true;
             }
             start = false;
@@ -152,7 +157,8 @@ pub fn loop_cut_message(count: u32, max: u32) -> String {
 }
 
 pub fn is_loop_cut_message(message: &str) -> bool {
-    message.starts_with(MESSAGE_PREFIX) && message.contains("cut off because it was repeating itself")
+    message.starts_with(MESSAGE_PREFIX)
+        && message.contains("cut off because it was repeating itself")
 }
 
 /// What to do after a turn without tool calls.
@@ -242,13 +248,22 @@ mod tests {
             assert!(is_unfinished_stop(&facts(text, true)), "{text}");
         }
         assert!(is_unfinished_stop(&facts("", true)));
-        assert!(is_unfinished_stop(&facts("<think>plan the edit</think>\n\n", true)));
+        assert!(is_unfinished_stop(&facts(
+            "<think>plan the edit</think>\n\n",
+            true
+        )));
         assert!(is_unfinished_stop(&facts(
             "<think>ok</think>Continuing step 4e (in progress). Now wiring the slide_secs hook parsing into web_main.rs",
             true
         )));
-        assert!(is_unfinished_stop(&facts("Running the browser test now.", true)));
-        assert!(is_unfinished_stop(&facts("Tests pass. Next, update the docs", true)));
+        assert!(is_unfinished_stop(&facts(
+            "Running the browser test now.",
+            true
+        )));
+        assert!(is_unfinished_stop(&facts(
+            "Tests pass. Next, update the docs",
+            true
+        )));
     }
 
     #[test]
@@ -267,7 +282,10 @@ mod tests {
             "Let me know: should I also update the README?",
             true
         )));
-        assert!(!is_unfinished_stop(&facts("Which port should the server use?", true)));
+        assert!(!is_unfinished_stop(&facts(
+            "Which port should the server use?",
+            true
+        )));
     }
 
     #[test]
@@ -317,7 +335,9 @@ mod tests {
         ));
         let long = format!("{} Let me know if you want more.", "x ".repeat(300));
         assert!(!text_is_unfinished(&long));
-        assert!(!text_is_unfinished("All steps are done. Let me know if you want more."));
+        assert!(!text_is_unfinished(
+            "All steps are done. Let me know if you want more."
+        ));
         // A dotted file name is not a sentence boundary.
         assert!(!text_is_unfinished("Updated web.running config."));
     }

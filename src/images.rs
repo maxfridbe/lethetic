@@ -33,12 +33,19 @@ pub fn prepare(bytes: &[u8], long_edge: u32) -> Result<PreparedImage, String> {
         return Err("image is empty".to_string());
     }
     if bytes.len() > MAX_UPLOAD_BYTES {
-        return Err(format!("image exceeds the {} MB limit", MAX_UPLOAD_BYTES / 1024 / 1024));
+        return Err(format!(
+            "image exceeds the {} MB limit",
+            MAX_UPLOAD_BYTES / 1024 / 1024
+        ));
     }
     let image = image::load_from_memory(bytes)
         .map_err(|error| format!("unsupported or corrupt image: {error}"))?;
     let image = if image.width() > long_edge || image.height() > long_edge {
-        image.resize(long_edge, long_edge, image::imageops::FilterType::CatmullRom)
+        image.resize(
+            long_edge,
+            long_edge,
+            image::imageops::FilterType::CatmullRom,
+        )
     } else {
         image
     };
@@ -58,11 +65,15 @@ pub fn store(cwd: &Path, image: &PreparedImage) -> Result<String, String> {
     let digest = Sha256::digest(&image.png);
     let name = format!(
         "{}.png",
-        digest[..8].iter().map(|b| format!("{b:02x}")).collect::<String>()
+        digest[..8]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
     );
     let relative = format!(".lethetic/images/{name}");
     let directory = cwd.join(".lethetic/images");
-    std::fs::create_dir_all(&directory).map_err(|error| format!("cannot create {}: {error}", directory.display()))?;
+    std::fs::create_dir_all(&directory)
+        .map_err(|error| format!("cannot create {}: {error}", directory.display()))?;
     std::fs::write(directory.join(&name), &image.png)
         .map_err(|error| format!("cannot store image: {error}"))?;
     Ok(marker(&relative, image.width, image.height))
@@ -71,7 +82,8 @@ pub fn store(cwd: &Path, image: &PreparedImage) -> Result<String, String> {
 /// Attach an image file: prepare it, store it, return the marker.
 pub fn attach_file(cwd: &Path, path: &str) -> Result<(String, u32, u32), String> {
     let full = cwd.join(path.trim());
-    let bytes = std::fs::read(&full).map_err(|error| format!("cannot read {}: {error}", full.display()))?;
+    let bytes =
+        std::fs::read(&full).map_err(|error| format!("cannot read {}: {error}", full.display()))?;
     let image = prepare(&bytes, DEFAULT_LONG_EDGE)?;
     let marker = store(cwd, &image)?;
     Ok((marker, image.width, image.height))
@@ -88,7 +100,10 @@ pub fn attach_bytes(cwd: &Path, bytes: &[u8]) -> Result<(String, u32, u32), Stri
 pub fn clipboard_png() -> Result<Vec<u8>, String> {
     let attempts: [(&str, &[&str]); 2] = [
         ("wl-paste", &["--type", "image/png"]),
-        ("xclip", &["-selection", "clipboard", "-t", "image/png", "-o"]),
+        (
+            "xclip",
+            &["-selection", "clipboard", "-t", "image/png", "-o"],
+        ),
     ];
     let mut found_tool = false;
     for (program, args) in attempts {
@@ -105,7 +120,8 @@ pub fn clipboard_png() -> Result<Vec<u8>, String> {
     Err(if found_tool {
         "the clipboard does not contain an image".to_string()
     } else {
-        "no clipboard tool found: install wl-clipboard (wl-paste) or xclip to paste images".to_string()
+        "no clipboard tool found: install wl-clipboard (wl-paste) or xclip to paste images"
+            .to_string()
     })
 }
 
@@ -129,7 +145,9 @@ pub fn markers(text: &str) -> Vec<Marker<'_>> {
     while let Some(offset) = text[from..].find(PREFIX) {
         let start = from + offset;
         let body_start = start + PREFIX.len();
-        let Some(close) = text[body_start..].find(SUFFIX) else { break };
+        let Some(close) = text[body_start..].find(SUFFIX) else {
+            break;
+        };
         let end = body_start + close + SUFFIX.len();
         let body = &text[body_start..body_start + close];
         if let Some((path, dims)) = body.rsplit_once('|')
@@ -138,7 +156,13 @@ pub fn markers(text: &str) -> Vec<Marker<'_>> {
             && !path.contains("..")
             && !path.starts_with('/')
         {
-            found.push(Marker { start, end, path, width, height });
+            found.push(Marker {
+                start,
+                end,
+                path,
+                width,
+                height,
+            });
         }
         from = end;
     }
@@ -152,7 +176,10 @@ pub fn image_tokens(width: u32, height: u32) -> usize {
 
 /// Total vision tokens of all markers in `text`.
 pub fn text_image_tokens(text: &str) -> usize {
-    markers(text).iter().map(|m| image_tokens(m.width, m.height)).sum()
+    markers(text)
+        .iter()
+        .map(|m| image_tokens(m.width, m.height))
+        .sum()
 }
 
 /// Replace every marker with `[image omitted]`; true when anything changed.
@@ -213,7 +240,9 @@ mod tests {
     fn png(width: u32, height: u32) -> Vec<u8> {
         let image = image::DynamicImage::new_rgb8(width, height);
         let mut out = Vec::new();
-        image.write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png).unwrap();
+        image
+            .write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png)
+            .unwrap();
         out
     }
 
@@ -251,7 +280,8 @@ mod tests {
         let (text, uris) = split_for_request(&format!("hi {marker}"), dir.path());
         assert_eq!(text.trim(), "hi");
         assert_eq!(uris.len(), 1);
-        let (text, uris) = split_for_request("[[lethetic-image:.lethetic/images/zz.png|1x1]]", dir.path());
+        let (text, uris) =
+            split_for_request("[[lethetic-image:.lethetic/images/zz.png|1x1]]", dir.path());
         assert_eq!(text, "[image unavailable]");
         assert!(uris.is_empty());
     }

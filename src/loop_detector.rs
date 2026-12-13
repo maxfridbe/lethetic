@@ -217,11 +217,34 @@ mod tests {
         let detector = LoopDetector::new(LoopDetectorConfig::default());
         let indent = " ".repeat(52);
         let mut code = String::new();
-        for (index, line) in ["RichText::new(name)", ".size(16.0)", ".strong()", ".color(WHITE),", "RichText::new(day)", ".size(11.0)", ".strong()", ".color(GRAY),", "RichText::new(label)", ".size(14.0)", ".strong()", ".color(BLUE),", "RichText::new(total)", ".size(12.0)", ".strong()", ".color(RED),"].iter().enumerate() {
+        for (index, line) in [
+            "RichText::new(name)",
+            ".size(16.0)",
+            ".strong()",
+            ".color(WHITE),",
+            "RichText::new(day)",
+            ".size(11.0)",
+            ".strong()",
+            ".color(GRAY),",
+            "RichText::new(label)",
+            ".size(14.0)",
+            ".strong()",
+            ".color(BLUE),",
+            "RichText::new(total)",
+            ".size(12.0)",
+            ".strong()",
+            ".color(RED),",
+        ]
+        .iter()
+        .enumerate()
+        {
             code.push_str(&format!("{indent}{line}\n"));
             assert!(detector.check(&code).is_none(), "line {index}");
         }
-        let looping = format!("{indent}Let me read the file again and then decide what to do next with it.\n").repeat(9);
+        let looping = format!(
+            "{indent}Let me read the file again and then decide what to do next with it.\n"
+        )
+        .repeat(9);
         assert!(detector.check(&looping).is_some());
     }
 
@@ -270,7 +293,9 @@ mod tests {
             }
             assert!(detector.check(&long).is_none(), "cut at step {step}");
         }
-        let circles: String = (0..10).map(|n| format!("Wait, option {n} is better. ")).collect();
+        let circles: String = (0..10)
+            .map(|n| format!("Wait, option {n} is better. "))
+            .collect();
         assert!(detector.check(&format!("{long}{circles}")).is_some());
     }
 

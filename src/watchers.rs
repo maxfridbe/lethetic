@@ -201,9 +201,18 @@ fn clip(text: &str, max: usize) -> String {
 
 fn is_secret_key(key: &str) -> bool {
     let key = key.to_ascii_lowercase();
-    ["token", "secret", "password", "passwd", "api_key", "apikey", "authorization", "credential"]
-        .iter()
-        .any(|needle| key.contains(needle))
+    [
+        "token",
+        "secret",
+        "password",
+        "passwd",
+        "api_key",
+        "apikey",
+        "authorization",
+        "credential",
+    ]
+    .iter()
+    .any(|needle| key.contains(needle))
 }
 
 /// Short, redacted rendering of tool arguments.
@@ -219,7 +228,9 @@ pub fn summarize_args(args: &Value) -> String {
                     .map(|(k, v)| (k.clone(), walk(v, Some(k))))
                     .collect(),
             ),
-            Value::Array(items) => Value::Array(items.iter().take(5).map(|v| walk(v, None)).collect()),
+            Value::Array(items) => {
+                Value::Array(items.iter().take(5).map(|v| walk(v, None)).collect())
+            }
             other => other.clone(),
         }
     }
@@ -252,7 +263,11 @@ pub fn tool_call(name: &str, args: &Value) {
     if let Ok(mut s) = d.state.lock() {
         s.tool_calls += 1;
     }
-    emit(d, "tool_call", json!({ "name": name, "args": summarize_args(args) }));
+    emit(
+        d,
+        "tool_call",
+        json!({ "name": name, "args": summarize_args(args) }),
+    );
 }
 
 pub fn tool_result(name: &str, result: &str, is_error: bool) {
@@ -372,8 +387,7 @@ mod tests {
         .unwrap();
         assert!(c.validate().is_ok());
         assert!(c.wants("tool_call") && !c.wants("error"));
-        let bad: WatcherConfig =
-            serde_yaml::from_str("events: [nope]\ncommand: [x]\n").unwrap();
+        let bad: WatcherConfig = serde_yaml::from_str("events: [nope]\ncommand: [x]\n").unwrap();
         assert!(bad.validate().is_err());
         let empty: WatcherConfig = serde_yaml::from_str("command: []\n").unwrap();
         assert!(empty.validate().is_err());

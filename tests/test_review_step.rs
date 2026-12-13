@@ -24,7 +24,9 @@ fn provider(reply: &'static str) -> (String, Arc<Mutex<Vec<Value>>>) {
                 let read = socket.read(&mut buffer).unwrap();
                 request.extend_from_slice(&buffer[..read]);
                 let text = String::from_utf8_lossy(&request).to_ascii_lowercase();
-                let Some(end) = text.find("\r\n\r\n") else { continue };
+                let Some(end) = text.find("\r\n\r\n") else {
+                    continue;
+                };
                 let length: usize = text
                     .split("content-length: ")
                     .nth(1)
@@ -64,7 +66,12 @@ async fn review(reply: &'static str, check: &str) -> (ToolExecution, TodoItem, V
         ..Default::default()
     };
     let dir = tempfile::tempdir().unwrap();
-    let mut item = TodoItem::new("a", "add the flag", TodoStatus::InProgress, TodoPriority::High);
+    let mut item = TodoItem::new(
+        "a",
+        "add the flag",
+        TodoStatus::InProgress,
+        TodoPriority::High,
+    );
     item.check = Some(check.to_string());
     TodoStore::open(dir.path())
         .unwrap()
@@ -94,18 +101,33 @@ async fn review(reply: &'static str, check: &str) -> (ToolExecution, TodoItem, V
 
 #[tokio::test]
 async fn a_pass_verifies_the_item_and_the_reviewer_is_independent() {
-    let (execution, item, bodies) = review("src/a.rs:1 fine\nVERDICT: PASS", "echo proof-of-check").await;
+    let (execution, item, bodies) =
+        review("src/a.rs:1 fine\nVERDICT: PASS", "echo proof-of-check").await;
     assert!(!execution.is_error, "{}", execution.output);
     assert_eq!(item.status, TodoStatus::Verified);
-    assert!(item.evidence.unwrap().contains("review passed (review-model)"));
+    assert!(
+        item.evidence
+            .unwrap()
+            .contains("review passed (review-model)")
+    );
     assert_eq!(bodies.len(), 1);
     assert_eq!(bodies[0]["model"], "review-model");
     let text = bodies[0]["messages"].to_string();
-    for part in ["independent code reviewer", "--flag option", "add the flag", "proof-of-check"] {
+    for part in [
+        "independent code reviewer",
+        "--flag option",
+        "add the flag",
+        "proof-of-check",
+    ] {
         assert!(text.contains(part), "{part} missing");
     }
     let tools = bodies[0]["tools"].to_string();
-    assert!(tools.contains("read_file") && !tools.contains("run_shell_command") && !tools.contains("write_file"), "{tools}");
+    assert!(
+        tools.contains("read_file")
+            && !tools.contains("run_shell_command")
+            && !tools.contains("write_file"),
+        "{tools}"
+    );
 }
 
 #[tokio::test]
@@ -114,7 +136,11 @@ async fn a_fail_or_a_missing_verdict_does_not_verify() {
     assert!(execution.is_error && execution.output.contains("is a stub"));
     assert_eq!(item.status, TodoStatus::InProgress);
     let (execution, item, _) = review("I think it is fine.", "echo ok").await;
-    assert!(execution.is_error && execution.output.contains("no verdict"), "{}", execution.output);
+    assert!(
+        execution.is_error && execution.output.contains("no verdict"),
+        "{}",
+        execution.output
+    );
     assert_ne!(item.status, TodoStatus::Verified);
 }
 
@@ -159,7 +185,12 @@ impl Screen {
     }
 
     async fn set(&self, mut item: Value) -> ToolExecution {
-        for (key, value) in [("id", "a"), ("content", "widen the card"), ("priority", "high"), ("check", "echo built | cat")] {
+        for (key, value) in [
+            ("id", "a"),
+            ("content", "widen the card"),
+            ("priority", "high"),
+            ("check", "echo built | cat"),
+        ] {
             item[key] = json!(value);
         }
         let mut arguments = json!({"todos": [item], "description": "d", "tool_call_id": "t"});
@@ -182,7 +213,12 @@ impl Screen {
     }
 
     fn status(&self) -> TodoStatus {
-        TodoStore::open(self.dir.path()).unwrap().get().unwrap().todos[0].status
+        TodoStore::open(self.dir.path())
+            .unwrap()
+            .get()
+            .unwrap()
+            .todos[0]
+            .status
     }
 
     fn edit(&self) {
@@ -190,7 +226,9 @@ impl Screen {
     }
 
     fn screenshot(&self) {
-        image::RgbImage::new(64, 32).save(self.dir.path().join("shot.png")).unwrap();
+        image::RgbImage::new(64, 32)
+            .save(self.dir.path().join("shot.png"))
+            .unwrap();
     }
 
     fn requests(&self) -> usize {
@@ -205,47 +243,103 @@ async fn a_build_does_not_verify_a_screen_change_but_a_reviewer_with_screenshots
     screen.edit();
     // The check passes, yet the item is refused: nobody has seen it.
     let refused = screen.set(json!({"status": "completed"})).await;
-    assert!(refused.is_error && refused.output.contains("screenshots"), "{}", refused.output);
-    assert_eq!((screen.status(), screen.requests()), (TodoStatus::InProgress, 0));
+    assert!(
+        refused.is_error && refused.output.contains("screenshots"),
+        "{}",
+        refused.output
+    );
+    assert_eq!(
+        (screen.status(), screen.requests()),
+        (TodoStatus::InProgress, 0)
+    );
     // A picture from before the change does not count.
     screen.screenshot();
     std::thread::sleep(std::time::Duration::from_millis(30));
     screen.edit();
-    let stale = screen.set(json!({"status": "completed", "screenshots": ["shot.png"]})).await;
-    assert!(stale.output.contains("older than the last change"), "{}", stale.output);
+    let stale = screen
+        .set(json!({"status": "completed", "screenshots": ["shot.png"]}))
+        .await;
+    assert!(
+        stale.output.contains("older than the last change"),
+        "{}",
+        stale.output
+    );
     std::thread::sleep(std::time::Duration::from_millis(30));
     screen.screenshot();
     let passed = screen.set(json!({"status": "completed"})).await;
-    assert!(!passed.is_error && passed.output.contains("REVIEW PASSED"), "{}", passed.output);
-    assert_eq!((screen.status(), screen.requests()), (TodoStatus::Verified, 1));
+    assert!(
+        !passed.is_error && passed.output.contains("REVIEW PASSED"),
+        "{}",
+        passed.output
+    );
+    assert_eq!(
+        (screen.status(), screen.requests()),
+        (TodoStatus::Verified, 1)
+    );
     let body = screen.seen.lock().unwrap()[0].to_string();
-    assert!(body.contains("image_url") && body.contains("data:image/png"), "{}", &body[..body.len().min(3000)]);
+    assert!(
+        body.contains("image_url") && body.contains("data:image/png"),
+        "{}",
+        &body[..body.len().min(3000)]
+    );
     assert!(body.contains("process_image"));
     // Sending the finished item again does not review it again.
     screen.set(json!({"status": "completed"})).await;
-    assert_eq!((screen.status(), screen.requests()), (TodoStatus::Verified, 1));
+    assert_eq!(
+        (screen.status(), screen.requests()),
+        (TodoStatus::Verified, 1)
+    );
 }
 
 #[tokio::test]
 async fn reviews_of_a_screen_change_stop_after_three_rejections() {
     let screen = Screen::new("cut off\nVERDICT: FAIL");
-    screen.set(json!({"status": "in_progress", "visual": true})).await;
+    screen
+        .set(json!({"status": "in_progress", "visual": true}))
+        .await;
     for round in 1..=3 {
-        let failed = screen.set(json!({"status": "completed", "no_screenshots": "no display"})).await;
-        assert!(failed.is_error && failed.output.contains("REVIEW FAILED"), "{}", failed.output);
-        assert_eq!((screen.status(), screen.requests()), (TodoStatus::InProgress, round));
+        let failed = screen
+            .set(json!({"status": "completed", "no_screenshots": "no display"}))
+            .await;
+        assert!(
+            failed.is_error && failed.output.contains("REVIEW FAILED"),
+            "{}",
+            failed.output
+        );
+        assert_eq!(
+            (screen.status(), screen.requests()),
+            (TodoStatus::InProgress, round)
+        );
     }
     let given_up = screen.set(json!({"status": "completed"})).await;
-    assert!(given_up.output.contains("stays unverified"), "{}", given_up.output);
-    assert_eq!((screen.status(), screen.requests()), (TodoStatus::Completed, 3));
+    assert!(
+        given_up.output.contains("stays unverified"),
+        "{}",
+        given_up.output
+    );
+    assert_eq!(
+        (screen.status(), screen.requests()),
+        (TodoStatus::Completed, 3)
+    );
 }
 
 #[tokio::test]
 async fn the_setting_turns_screen_reviews_off() {
     let mut screen = Screen::new("VERDICT: PASS");
     screen.config.review_screen_steps = Some(false);
-    screen.set(json!({"status": "in_progress", "visual": true})).await;
+    screen
+        .set(json!({"status": "in_progress", "visual": true}))
+        .await;
     screen.edit();
-    assert!(screen.set(json!({"status": "completed"})).await.output.contains("CHECK PASSED"));
-    assert_eq!((screen.status(), screen.requests()), (TodoStatus::Verified, 0));
+    assert!(
+        screen
+            .set(json!({"status": "completed"}))
+            .await
+            .output
+            .contains("CHECK PASSED")
+    );
+    assert_eq!(
+        (screen.status(), screen.requests()),
+        (TodoStatus::Verified, 0)
+    );
 }

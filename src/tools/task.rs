@@ -215,7 +215,10 @@ pub(super) async fn execute_with_hook_and_timeouts(
                     "Sub-agent cancellation did not settle within 30 seconds.".to_string()
                 }
                 (AgentOutcome::TimedOut, Ok(_)) => {
-                    format!("Sub-agent timed out after {} s.", timeouts.execution.as_secs())
+                    format!(
+                        "Sub-agent timed out after {} s.",
+                        timeouts.execution.as_secs()
+                    )
                 }
                 (AgentOutcome::TimedOut, Err(_)) => {
                     format!(

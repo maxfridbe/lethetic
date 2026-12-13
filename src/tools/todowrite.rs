@@ -1,7 +1,7 @@
 use super::icons;
+use super::review_step::{self, Reviewing};
 use crate::client::StreamEvent;
 use crate::step_verify;
-use super::review_step::{self, Reviewing};
 use crate::todo_store::{TodoItem, TodoPriority, TodoSnapshot, TodoStatus, TodoStore};
 use crate::tools::{FunctionDefinition, Tool, ToolExecution};
 use serde_json::json;
@@ -260,7 +260,9 @@ pub(super) async fn execute_classified(
             None => None,
         };
         if visual && outcome.as_ref().is_none_or(|outcome| outcome.passed) {
-            let Some(reviewing) = reviewing.as_mut() else { continue };
+            let Some(reviewing) = reviewing.as_mut() else {
+                continue;
+            };
             if item.failed_reviews >= review_step::MAX_FAILED_REVIEWS {
                 reports.push(format!(
                     "'{id}' stays unverified after {} failed reviews. Tell the user what the reviewer objected to.",
@@ -298,11 +300,7 @@ pub(super) async fn execute_classified(
         let Some(outcome) = outcome else { continue };
         let check = item.check.as_deref().unwrap_or_default();
         failed |= !outcome.passed;
-        match store.record_verification(
-            &item,
-            outcome.passed,
-            &format!("check passed: {check}"),
-        ) {
+        match store.record_verification(&item, outcome.passed, &format!("check passed: {check}")) {
             Ok(updated) => snapshot = updated,
             Err(error) => {
                 return ToolExecution::error(
@@ -400,22 +398,29 @@ mod tests {
                 {"id": "b", "content": "next", "status": "pending", "priority": "low"}
             ])
         };
-        let status = || {
-            TodoStore::open(dir.path()).unwrap().get().unwrap().todos[0].status
-        };
+        let status = || TodoStore::open(dir.path()).unwrap().get().unwrap().todos[0].status;
         execute(&list("in_progress"), cwd).await;
         let failed = execute(&list("completed"), cwd).await;
-        assert!(failed.contains("CHECK FAILED for 'a'") && failed.contains("EXIT_CODE: 1"), "{failed}");
+        assert!(
+            failed.contains("CHECK FAILED for 'a'") && failed.contains("EXIT_CODE: 1"),
+            "{failed}"
+        );
         assert_eq!(status(), TodoStatus::InProgress);
 
         let mut weaker = list("completed");
         weaker[0]["check"] = json!("test -d .");
         let refused = execute(&weaker, cwd).await;
-        assert!(refused.contains("was NOT changed") && refused.contains("CHECK FAILED"), "{refused}");
+        assert!(
+            refused.contains("was NOT changed") && refused.contains("CHECK FAILED"),
+            "{refused}"
+        );
 
         fs::write(dir.path().join("made"), "x").unwrap();
         let passed = execute(&list("completed"), cwd).await;
-        assert!(passed.contains("CHECK PASSED for 'a'") && passed.contains("✔ verified"), "{passed}");
+        assert!(
+            passed.contains("CHECK PASSED for 'a'") && passed.contains("✔ verified"),
+            "{passed}"
+        );
         assert_eq!(status(), TodoStatus::Verified);
         // Verified once: sending the list again does not run the check again.
         fs::remove_file(dir.path().join("made")).unwrap();
@@ -431,8 +436,16 @@ mod tests {
         };
         let open = item("b", TodoStatus::Pending, None);
         let done = item("c", TodoStatus::Completed, None);
-        let short = item("a", TodoStatus::Completed, Some("Understood structure.".to_string()));
-        assert!(notes_request(&short, &[short.clone(), open.clone()]).unwrap().contains("- b"));
+        let short = item(
+            "a",
+            TodoStatus::Completed,
+            Some("Understood structure.".to_string()),
+        );
+        assert!(
+            notes_request(&short, &[short.clone(), open.clone()])
+                .unwrap()
+                .contains("- b")
+        );
         assert_eq!(notes_request(&short, &[short.clone(), done]), None);
         let full = item("a", TodoStatus::Completed, Some("fact ".repeat(30)));
         assert_eq!(notes_request(&full, &[full.clone(), open]), None);
@@ -444,8 +457,15 @@ mod tests {
         let cwd = dir.path().to_str().unwrap();
         let vacuous = execute(&json!([{"id": "a", "content": "x", "status": "pending", "priority": "low", "check": "true"}]), cwd).await;
         assert!(vacuous.starts_with("ERROR") && vacuous.contains("proves nothing"));
-        let unproven = execute(&json!([{"id": "a", "content": "x", "status": "completed", "priority": "low"}]), cwd).await;
-        assert!(unproven.contains("Completed without proof: a"), "{unproven}");
+        let unproven = execute(
+            &json!([{"id": "a", "content": "x", "status": "completed", "priority": "low"}]),
+            cwd,
+        )
+        .await;
+        assert!(
+            unproven.contains("Completed without proof: a"),
+            "{unproven}"
+        );
     }
 
     use super::*;

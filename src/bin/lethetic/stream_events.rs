@@ -156,11 +156,7 @@ fn send_automatic_follow_up(context: &mut RuntimeContext<'_>, message: &str) {
         &context.tx,
         &context.cancellation_token,
     ) {
-        record_provider_start_failure(
-            context.app,
-            "Automatic provider follow-up",
-            &error,
-        );
+        record_provider_start_failure(context.app, "Automatic provider follow-up", &error);
     }
 }
 
@@ -1437,7 +1433,11 @@ pub(crate) async fn handle_stream_event(
                     let decision = context.app.auto_continue.decide(unfinished || intent, max);
                     let visible =
                         lethetic::auto_continue::visible_text(&context.full_response_content);
-                    let reason = if unfinished { "unfinished_stop" } else { "intent_text" };
+                    let reason = if unfinished {
+                        "unfinished_stop"
+                    } else {
+                        "intent_text"
+                    };
                     lethetic::auto_continue::emit(decision, max, reason, &visible);
                     if let lethetic::auto_continue::Decision::GaveUp { count } = decision {
                         context.app.log_debug(&format!(

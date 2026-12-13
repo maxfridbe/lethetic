@@ -95,7 +95,11 @@ async fn run_cli(
     if let Some(dir) = cli.agentmode.as_ref().filter(|_| interactive) {
         let path = lethetic::agentmode::start(dir, env!("CARGO_PKG_VERSION"))
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-        eprintln!("agentmode pipes: {}/in and {}/out", path.display(), path.display());
+        eprintln!(
+            "agentmode pipes: {}/in and {}/out",
+            path.display(),
+            path.display()
+        );
     }
     wfe_startup::protect_files(&mut wfe_files, &cli, &workspace_root, &config_path, &config)?;
     let python_policy_source =

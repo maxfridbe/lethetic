@@ -890,9 +890,13 @@ pub(crate) async fn handle_app_event_outcome(
                             config,
                         );
                         app.context_manager.update_system_prompt(resolved);
-                        prompt = format!("CONFIRMED. The contract is pinned in your system prompt. Proceed. Controller note: {prompt}");
+                        prompt = format!(
+                            "CONFIRMED. The contract is pinned in your system prompt. Proceed. Controller note: {prompt}"
+                        );
                     } else {
-                        prompt = format!("NOT CONFIRMED. Correction from the controller: {prompt}\nRevise and call restate_task again; do no other work yet.");
+                        prompt = format!(
+                            "NOT CONFIRMED. Correction from the controller: {prompt}\nRevise and call restate_task again; do no other work yet."
+                        );
                     }
                 }
 

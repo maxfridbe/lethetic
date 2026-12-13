@@ -9,8 +9,6 @@ pub struct ModelToolContext<'a> {
 
 pub mod apply_patch;
 pub mod ask_the_user;
-pub mod restate_task;
-pub mod review_step;
 pub mod background_task;
 pub mod calculate;
 pub mod dotnet;
@@ -31,6 +29,8 @@ pub mod read_folder;
 pub mod read_page; // kept for backwards-compat dispatch only
 pub mod replace_text;
 pub mod repo_overview;
+pub mod restate_task;
+pub mod review_step;
 pub mod run_shell_command;
 pub mod search_text;
 pub mod skill;
@@ -243,9 +243,8 @@ fn general_tools(config: &crate::config::Config) -> Vec<Tool> {
     }
     if config.reviewer {
         // Read-only, and without a plan of its own.
-        tools.retain(|tool| {
-            crate::step_verify::REVIEW_TOOLS.contains(&tool.function.name.as_str())
-        });
+        tools
+            .retain(|tool| crate::step_verify::REVIEW_TOOLS.contains(&tool.function.name.as_str()));
         return tools;
     }
     for tool in &mut tools {
@@ -321,14 +320,10 @@ pub fn todo_reference_warning(
         None => Some(format!(
             "⚠ HARNESS WARNING: todo_id '{todo_id}' is not in the todo list ({known}). Add it with todowrite or use an existing id."
         )),
-        Some(todo)
-            if !todo.status.is_open() =>
-        {
-            Some(format!(
-                "⚠ HARNESS WARNING: todo_id '{todo_id}' is already {}. Reopen it or pick the item you are actually working on with todowrite.",
-                todo.status.as_str()
-            ))
-        }
+        Some(todo) if !todo.status.is_open() => Some(format!(
+            "⚠ HARNESS WARNING: todo_id '{todo_id}' is already {}. Reopen it or pick the item you are actually working on with todowrite.",
+            todo.status.as_str()
+        )),
         Some(_) => None,
     }
 }

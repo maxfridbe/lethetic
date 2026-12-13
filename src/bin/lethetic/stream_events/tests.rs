@@ -977,7 +977,11 @@ fn auto_continue_messages(app: &App) -> Vec<String> {
     app.context_manager
         .get_messages()
         .iter()
-        .filter(|m| m.role == "user" && m.content.starts_with(lethetic::auto_continue::MESSAGE_PREFIX))
+        .filter(|m| {
+            m.role == "user"
+                && m.content
+                    .starts_with(lethetic::auto_continue::MESSAGE_PREFIX)
+        })
         .map(|m| m.content.clone())
         .collect()
 }
@@ -1010,7 +1014,8 @@ async fn announce_only_stop_auto_continues_until_the_limit_then_stops() {
     });
     let (tx, _rx) = mpsc::unbounded_channel();
     let mut context = RuntimeContext::new(&mut app, &mut config, tx, RuntimeMode::Interactive);
-    let announcement = "Wasm check passes. Now rebuild the bundle, recopy testpics, and re-run the browser test:";
+    let announcement =
+        "Wasm check passes. Now rebuild the bundle, recopy testpics, and re-run the browser test:";
 
     for attempt in 1..=2_u32 {
         context.app.is_processing = true;
@@ -1024,14 +1029,28 @@ async fn announce_only_stop_auto_continues_until_the_limit_then_stops() {
         // The previous message is the model's announcement, kept as sent.
         let messages = context.app.context_manager.get_messages();
         assert_eq!(messages[messages.len() - 2].content, announcement);
-        assert!(context.app.blocks.iter().any(|b| b.content.contains(&format!("({attempt}/2)"))));
+        assert!(
+            context
+                .app
+                .blocks
+                .iter()
+                .any(|b| b.content.contains(&format!("({attempt}/2)")))
+        );
     }
 
     context.app.is_processing = true;
     context.full_response_content = announcement.to_string();
     handle_stream_event(&mut context, done_event("r3")).await;
-    assert_eq!(auto_continue_messages(context.app).len(), 2, "gave up after the limit");
-    assert!(context.app.stop_reason.contains("gave up"), "{}", context.app.stop_reason);
+    assert_eq!(
+        auto_continue_messages(context.app).len(),
+        2,
+        "gave up after the limit"
+    );
+    assert!(
+        context.app.stop_reason.contains("gave up"),
+        "{}",
+        context.app.stop_reason
+    );
     assert!(!context.app.is_processing);
     assert_eq!(context.app.auto_continue.count(), 0);
 }
@@ -1107,20 +1126,29 @@ async fn a_loop_cut_auto_continues_unless_the_user_stopped() {
         let mut context = RuntimeContext::new(&mut app, &mut config, tx, RuntimeMode::Interactive);
         let looped = "let me check the overlap guard again, then rebuild it. ".repeat(60);
         handle_stream_event(&mut context, StreamEvent::Chunk(looped)).await;
-        assert!(context.app.loop_cut && context.cancellation_pending, "loop not detected");
+        assert!(
+            context.app.loop_cut && context.cancellation_pending,
+            "loop not detected"
+        );
         if user_stopped {
             let _ = context.dispatch_app_event(AppEventOutcome::Stop).await;
         }
         let turn = context.app.active_logical_turn_id.clone();
         assert!(turn.is_some());
-        let cancelled = StreamEvent::RequestCancelled { request_id: "r1".to_string() };
+        let cancelled = StreamEvent::RequestCancelled {
+            request_id: "r1".to_string(),
+        };
         handle_stream_event(&mut context, cancelled).await;
         let sent = auto_continue_messages(context.app);
         assert_eq!(sent.len(), usize::from(!user_stopped), "{sent:?}");
         assert!(sent.iter().all(|m| m.contains("cut off")));
         assert!(!context.app.loop_cut && !context.cancellation_pending);
         // The follow-up request needs the turn to still be open.
-        let open = context.app.blocks.iter().all(|b| !b.content.contains("no active logical turn"));
+        let open = context
+            .app
+            .blocks
+            .iter()
+            .all(|b| !b.content.contains("no active logical turn"));
         assert!(open);
         if user_stopped {
             assert!(context.app.active_logical_turn_id.is_none());
@@ -1159,7 +1187,8 @@ async fn a_repeated_call_is_refused_and_then_stops_the_turn() {
         );
     }
     let (tx, mut rx) = mpsc::unbounded_channel();
-    let mut context = RuntimeContext::new(&mut app, &mut config, tx.clone(), RuntimeMode::Interactive);
+    let mut context =
+        RuntimeContext::new(&mut app, &mut config, tx.clone(), RuntimeMode::Interactive);
     for number in 3..6 {
         context.app.is_processing = true;
         let outcome = handle_tool_call_with_provider(
@@ -1174,11 +1203,17 @@ async fn a_repeated_call_is_refused_and_then_stops_the_turn() {
             tx.clone(),
             &mut context.cancellation_token,
         );
-        assert!(!matches!(outcome, AppEventOutcome::ToolApproved(..)), "it ran");
+        assert!(
+            !matches!(outcome, AppEventOutcome::ToolApproved(..)),
+            "it ran"
+        );
         let refusal = std::iter::from_fn(|| rx.try_recv().ok())
             .find(|event| matches!(event, StreamEvent::ToolResult { .. }));
         if number < 5 {
-            let StreamEvent::ToolResult { result, is_error, .. } = refusal.as_ref().unwrap() else {
+            let StreamEvent::ToolResult {
+                result, is_error, ..
+            } = refusal.as_ref().unwrap()
+            else {
                 unreachable!()
             };
             assert!(*is_error && result.contains("NOT RUN") && result.contains("error A"));
@@ -1188,10 +1223,24 @@ async fn a_repeated_call_is_refused_and_then_stops_the_turn() {
         }
     }
     assert!(!context.app.is_processing && context.app.pending_tool_call.is_none());
-    assert!(context.app.stop_reason.contains("keeps repeating"), "{}", context.app.stop_reason);
+    assert!(
+        context.app.stop_reason.contains("keeps repeating"),
+        "{}",
+        context.app.stop_reason
+    );
     // Every call still has a result, so the transcript stays valid.
-    let last = context.app.context_manager.get_messages().last().unwrap().clone();
-    assert!(last.role == "tool" && last.content.contains("NOT RUN"), "{}", last.role);
+    let last = context
+        .app
+        .context_manager
+        .get_messages()
+        .last()
+        .unwrap()
+        .clone();
+    assert!(
+        last.role == "tool" && last.content.contains("NOT RUN"),
+        "{}",
+        last.role
+    );
 }
 
 /// A verified step ends the turn for a new session when work is left and the
@@ -1234,7 +1283,11 @@ async fn a_verified_step_hands_over_only_when_work_is_left_and_the_setting_is_on
             },
         )
         .await;
-        assert_eq!(context.app.pending_handoff.is_some(), expected, "{setting:?} {next:?}");
+        assert_eq!(
+            context.app.pending_handoff.is_some(),
+            expected,
+            "{setting:?} {next:?}"
+        );
         if expected {
             assert!(!context.app.is_processing);
         }

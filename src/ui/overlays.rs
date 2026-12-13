@@ -632,11 +632,9 @@ fn render_approval(f: &mut ratatui::Frame, app: &mut App) {
         )));
         if let Some(command) = tc.function.arguments["command"].as_str() {
             display_text.lines.push(Line::from("Command:"));
-            display_text.lines.extend(
-                command
-                    .lines()
-                    .map(|line| Line::from(format!("  {line}"))),
-            );
+            display_text
+                .lines
+                .extend(command.lines().map(|line| Line::from(format!("  {line}"))));
         }
 
         if is_python {

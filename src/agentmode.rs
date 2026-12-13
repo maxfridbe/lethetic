@@ -324,7 +324,11 @@ impl Manager {
     }
 
     fn inbound(&mut self, v: Value) {
-        let kind = v.get("type").and_then(Value::as_str).unwrap_or("").to_string();
+        let kind = v
+            .get("type")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
         if kind == "hello" {
             // New (re)connect: drop any stale bytes, then acknowledge.
             self.drain_out();
@@ -367,7 +371,11 @@ impl Manager {
             return;
         }
         self.last_rx = Instant::now();
-        let id = v.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+        let id = v
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
         let text = v
             .get("text")
             .and_then(Value::as_str)
@@ -381,14 +389,21 @@ impl Manager {
             "pong" => return,
             "prompt" | "submit" => {
                 if text.trim().is_empty() {
-                    self.reply(&v, "error", json!({"code":"bad_request","message":"prompt needs non-empty text"}));
+                    self.reply(
+                        &v,
+                        "error",
+                        json!({"code":"bad_request","message":"prompt needs non-empty text"}),
+                    );
                     return;
                 }
                 AgentCommandKind::Prompt(text)
             }
             "answer" => AgentCommandKind::Answer(text),
             "approve" => AgentCommandKind::Approve(
-                v.get("decision").and_then(Value::as_str).unwrap_or("once").to_string(),
+                v.get("decision")
+                    .and_then(Value::as_str)
+                    .unwrap_or("once")
+                    .to_string(),
             ),
             "cancel" => AgentCommandKind::Cancel,
             "status" => AgentCommandKind::Status,
@@ -470,17 +485,30 @@ pub fn observe_stream(ev: &crate::client::StreamEvent, model: &str) {
                 );
             }
         }
-        E::ToolResult { func_name, result, is_error, .. } => {
+        E::ToolResult {
+            func_name,
+            result,
+            is_error,
+            ..
+        } => {
             let mut body = json!({"tool": func_name, "bytes": result.len(), "is_error": is_error});
             if *is_error {
                 body["excerpt"] = json!(clip(result).chars().take(300).collect::<String>());
             }
             event("tool_result", body);
         }
-        E::Done { stop_reason, completion_tokens, prompt_tokens, usage, .. } => {
+        E::Done {
+            stop_reason,
+            completion_tokens,
+            prompt_tokens,
+            usage,
+            ..
+        } => {
             let text = {
                 let mut s = STATE.lock().unwrap_or_else(|p| p.into_inner());
-                let t = crate::watchers::without_thinking(&s.turn_text).trim().to_string();
+                let t = crate::watchers::without_thinking(&s.turn_text)
+                    .trim()
+                    .to_string();
                 if !t.is_empty() {
                     s.last_text = t.clone();
                 }
@@ -502,7 +530,10 @@ pub fn observe_stream(ev: &crate::client::StreamEvent, model: &str) {
                     Ok(_) => String::new(), Err(e) => e.chars().take(200).collect() }}),
             );
         }
-        E::Error(message) => event("error", json!({"message": message.chars().take(300).collect::<String>()})),
+        E::Error(message) => event(
+            "error",
+            json!({"message": message.chars().take(300).collect::<String>()}),
+        ),
         _ => {}
     }
 }
