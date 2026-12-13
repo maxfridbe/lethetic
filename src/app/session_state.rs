@@ -216,6 +216,10 @@ pub struct SessionState {
     pub managed_python_workspace: Option<SessionWorkspaceBinding>,
     #[serde(default)]
     pub shared_python_workspace: Option<SessionWorkspaceBinding>,
+    /// The session's own todo list, put back when it is resumed. Absent in
+    /// sessions saved before this was kept (they read the project's list).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub todos: Option<crate::todo_store::TodoSnapshot>,
     #[serde(default)]
     pub messages: Vec<crate::context::Message>,
     #[serde(default)]
@@ -310,6 +314,7 @@ impl Default for SessionState {
             python_runtime_id: None,
             managed_python_workspace: None,
             shared_python_workspace: None,
+            todos: None,
             messages: Vec::new(),
             blocks: Vec::new(),
             history: Vec::new(),
@@ -646,6 +651,7 @@ impl App {
             python_runtime_id: self.python_runtime_id.clone(),
             managed_python_workspace: self.managed_python_workspace.clone(),
             shared_python_workspace: self.shared_python_workspace.clone(),
+            todos: Some(self.todos.clone()),
             messages: {
                 let mut messages = self.context_manager.get_messages().to_vec();
                 if let Some(partial) = &self.partial_assistant_checkpoint

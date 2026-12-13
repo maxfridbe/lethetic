@@ -357,6 +357,7 @@ impl App {
             python_runtime_id,
             managed_python_workspace,
             shared_python_workspace,
+            todos,
             messages,
             blocks,
             history,
@@ -413,6 +414,7 @@ impl App {
         }
         self.context_manager.clear();
         self.context_manager.set_resumed_messages(messages);
+        self.restore_session_todos(todos);
         self.reset_session_view_state();
         self.needs_save = needs_migration_save;
         if needs_migration_save {

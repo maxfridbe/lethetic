@@ -392,6 +392,19 @@ impl TodoStore {
         self.write_next_locked(current.revision, todos)
     }
 
+    /// Writes `todos` exactly as given, keeping their checks, bases and
+    /// evidence. For putting back a session's own list on resume (or an empty
+    /// one for a fresh session), where [`Self::replace_current`] would
+    /// reconcile it against whatever another session left behind.
+    pub fn restore(&self, todos: Vec<TodoItem>) -> Result<TodoSnapshot, TodoStoreError> {
+        validate_todos(&todos)?;
+        self.root.verify()?;
+        let _lock = self.acquire_lock()?;
+        self.root.verify()?;
+        let current = self.read_locked()?;
+        self.write_next_locked(current.revision, todos)
+    }
+
     pub fn replace_current(&self, todos: Vec<TodoItem>) -> Result<TodoSnapshot, TodoStoreError> {
         self.replace_current_from(todos, None)
     }

@@ -428,6 +428,10 @@ fn build_app(
         app.start_new_session_checked()?;
         app.show_session_manager = false;
     }
+    if app.current_session_dir.is_some() {
+        // A session started now (launch flag, or no saved sessions) is new.
+        app.start_todos_fresh();
+    }
     Ok(app)
 }
 

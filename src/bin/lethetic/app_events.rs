@@ -212,7 +212,7 @@ pub(crate) async fn handle_app_event_outcome(
             )
             .await
             {
-                Ok(_) => {}
+                Ok(_) => app.start_todos_fresh(),
                 Err(_) if shutdown_cancellation.is_cancelled() => {
                     return AppEventControl::ContinueRunLoop;
                 }
@@ -871,6 +871,7 @@ pub(crate) async fn handle_app_event_outcome(
                     return AppEventControl::ContinueRunLoop;
                 }
                 app.show_session_manager = false;
+                app.start_todos_fresh();
             }
             if !prompt.starts_with(lethetic::background::NOTICE_PREFIX)
                 && !prompt.starts_with(lethetic::step_handoff::MESSAGE_PREFIX)

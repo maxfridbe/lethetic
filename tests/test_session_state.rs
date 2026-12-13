@@ -14,6 +14,7 @@ fn sample_state() -> SessionState {
         python_runtime_id: None,
         managed_python_workspace: None,
         shared_python_workspace: None,
+        todos: None,
         messages: vec![Message {
             role: "user".to_string(),
             content: "hello".to_string(),

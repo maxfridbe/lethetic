@@ -382,6 +382,7 @@ pub(crate) fn execute_wfe_command<'a>(
                 .await
                 {
                     Ok(committed) => {
+                        context.app.start_todos_fresh();
                         wfe.clear_requested_panel();
                         Ok(CommandOutcome::SessionCreated {
                             session_id: committed.session_id,
@@ -836,7 +837,10 @@ pub(crate) fn execute_wfe_command<'a>(
                     )
                     .await
                     {
-                        Ok(_) => Ok(CommandOutcome::Applied),
+                        Ok(_) => {
+                            context.app.start_todos_fresh();
+                            Ok(CommandOutcome::Applied)
+                        }
                         Err(_) => Err(wfe_failure(
                             CommandErrorCode::SaveFailed,
                             "Context could not be cleared safely",

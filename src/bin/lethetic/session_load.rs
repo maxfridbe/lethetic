@@ -242,6 +242,7 @@ pub(crate) async fn apply_loaded(
         python_runtime_id,
         managed_python_workspace,
         shared_python_workspace,
+        todos,
         messages,
         blocks,
         history,
@@ -319,7 +320,7 @@ pub(crate) async fn apply_loaded(
     app.context_manager.clear();
     app.context_manager.set_resumed_messages(messages);
     finish_loaded_view_state(app);
-    app.refresh_todos();
+    app.restore_session_todos(todos);
     app.needs_save = needs_migration_save;
 
     let migration_result = if needs_migration_save {

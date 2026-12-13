@@ -98,6 +98,49 @@ impl App {
         self.set_todos(Default::default());
     }
 
+    /// A new session starts with an empty todo list. The list lives in the
+    /// project (`.lethetic/todos.json`, shared with sub-agents, step handoff
+    /// and compaction continuations), so a fresh session started by the user
+    /// would otherwise inherit whatever an earlier run left there. Sessions
+    /// that continue work (step handoff, compaction) do not call this.
+    pub fn start_todos_fresh(&mut self) {
+        self.write_todos(Vec::new());
+    }
+
+    /// Resuming puts back the list the session saved. Sessions saved before
+    /// it was kept have none and go on with the project's list.
+    pub fn restore_session_todos(&mut self, saved: Option<crate::todo_store::TodoSnapshot>) {
+        match saved {
+            Some(snapshot) => self.write_todos(snapshot.todos),
+            None => self.refresh_todos(),
+        }
+    }
+
+    fn write_todos(&mut self, todos: Vec<crate::todo_store::TodoItem>) {
+        let roots = [
+            self.tool_runtime.workspace_root().to_path_buf(),
+            std::path::PathBuf::from(&self.current_dir),
+        ];
+        let mut written = None;
+        for (index, root) in roots.iter().enumerate() {
+            let Ok(store) = crate::todo_store::TodoStore::open(root) else {
+                continue;
+            };
+            let exists = store
+                .get()
+                .is_ok_and(|snapshot| !snapshot.todos.is_empty() || snapshot.revision > 0);
+            // The first root is where the tools write; the other is cleared
+            // only when it holds a list that refresh_todos would read.
+            if (index == 0 || exists)
+                && let Ok(snapshot) = store.restore(todos.clone())
+                && written.is_none()
+            {
+                written = Some(snapshot);
+            }
+        }
+        self.set_todos(written.unwrap_or(crate::todo_store::TodoSnapshot { revision: 0, todos }));
+    }
+
     /// What the user asked for in this session, in their words.
     pub fn user_requests(&self) -> String {
         crate::step_handoff::user_requests(
@@ -488,6 +531,60 @@ mod timing_tests {
                 .unwrap()
                 .starts_with("tool call took")
         );
+    }
+
+    fn finished_item(id: &str) -> crate::todo_store::TodoItem {
+        crate::todo_store::TodoItem::new(
+            id,
+            "done earlier",
+            crate::todo_store::TodoStatus::Completed,
+            crate::todo_store::TodoPriority::Low,
+        )
+    }
+
+    fn app_in(dir: &std::path::Path) -> App {
+        let mut app = App::new(&Config::default());
+        app.show_session_manager = false;
+        app.current_dir = dir.to_string_lossy().into_owned();
+        app.tool_runtime = crate::tool_runtime::ToolRuntime::interactive(app.current_dir.clone());
+        app
+    }
+
+    #[test]
+    fn a_fresh_session_does_not_inherit_the_projects_todos() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::todo_store::TodoStore::open(dir.path()).unwrap();
+        store.restore(vec![finished_item("run-echo")]).unwrap();
+        let mut app = app_in(dir.path());
+        app.refresh_todos();
+        assert_eq!(app.todos.todos.len(), 1, "the project list is the old one");
+
+        app.start_todos_fresh();
+        assert!(app.todos.todos.is_empty());
+        assert!(store.get().unwrap().todos.is_empty());
+        app.refresh_todos();
+        assert!(app.todos.todos.is_empty());
+    }
+
+    #[test]
+    fn resuming_restores_the_sessions_own_todos() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::todo_store::TodoStore::open(dir.path()).unwrap();
+        store.restore(vec![finished_item("other-session")]).unwrap();
+        let mut app = app_in(dir.path());
+        let saved = crate::todo_store::TodoSnapshot {
+            revision: 1,
+            todos: vec![finished_item("mine")],
+        };
+        app.restore_session_todos(Some(saved));
+        let ids: Vec<_> = app.todos.todos.iter().map(|t| t.id.clone()).collect();
+        assert_eq!(ids, [Some("mine".to_string())]);
+        let stored = store.get().unwrap();
+        assert_eq!(stored.todos[0].id.as_deref(), Some("mine"));
+
+        // A session saved before todos were kept uses the project list.
+        app.restore_session_todos(None);
+        assert_eq!(app.todos.todos[0].id.as_deref(), Some("mine"));
     }
 
     #[test]
