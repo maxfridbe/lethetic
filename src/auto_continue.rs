@@ -10,9 +10,9 @@
 
 use serde_json::json;
 
-/// Every automatic continuation message starts with this, so transcripts,
-/// the session database and the WFE show it is not from the user.
-pub const MESSAGE_PREFIX: &str = "[lethetic auto-continue]";
+pub use crate::auto_continue_messages::{
+    MESSAGE_PREFIX, is_loop_cut_message, loop_cut_message, message,
+};
 /// Consecutive automatic continuations before giving up.
 pub const DEFAULT_MAX: u32 = 3;
 /// Longer texts are announcements only when they end with ':' or an ellipsis.
@@ -140,25 +140,6 @@ fn has_announce_sentence(text: &str) -> bool {
         }
     }
     false
-}
-
-/// The synthetic user message for continuation `count` of `max`.
-pub fn message(count: u32, max: u32) -> String {
-    format!(
-        "{MESSAGE_PREFIX} ({count}/{max}) You stopped without calling a tool. Continue with the next step now by calling the appropriate tool. If you are finished, give the final answer in the required format."
-    )
-}
-
-/// The synthetic user message after the loop detector cut a reply off.
-pub fn loop_cut_message(count: u32, max: u32) -> String {
-    format!(
-        "{MESSAGE_PREFIX} ({count}/{max}) Your last reply was cut off because it was repeating itself. Do not go over the plan again. Continue with the single next step now by calling the appropriate tool."
-    )
-}
-
-pub fn is_loop_cut_message(message: &str) -> bool {
-    message.starts_with(MESSAGE_PREFIX)
-        && message.contains("cut off because it was repeating itself")
 }
 
 /// What to do after a turn without tool calls.

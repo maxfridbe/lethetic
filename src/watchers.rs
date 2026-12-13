@@ -379,6 +379,7 @@ pub fn observe_stream(event: &crate::client::StreamEvent, model: &str) {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "native")] // serde_yaml comes with the native runtime
     #[test]
     fn parses_and_validates() {
         let c: WatcherConfig = serde_yaml::from_str(

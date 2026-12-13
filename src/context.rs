@@ -972,7 +972,8 @@ impl ContextManager {
     pub(crate) fn was_cut_off(&self, index: usize) -> bool {
         self.messages[index].role == "assistant"
             && self.messages.get(index + 1).is_some_and(|next| {
-                next.role == "user" && crate::auto_continue::is_loop_cut_message(&next.content)
+                next.role == "user"
+                    && crate::auto_continue_messages::is_loop_cut_message(&next.content)
             })
     }
 

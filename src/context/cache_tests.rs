@@ -402,7 +402,10 @@ fn auto_continue_appends_without_rewriting_the_announcement() {
         // The TUI checkpoints the reply while it streams, then upserts it.
         context.upsert_assistant_message(reply, None);
         context.upsert_assistant_message(reply, None);
-        context.add_message("user", &crate::auto_continue::message(index as u32 + 1, 3));
+        context.add_message(
+            "user",
+            &crate::auto_continue_messages::message(index as u32 + 1, 3),
+        );
         let next = context.prepare_api_context().into_messages();
         assert_extends(&previous, &next);
         previous = next;
@@ -510,8 +513,8 @@ fn reasoning_of_a_reply_cut_off_as_a_loop_is_not_sent_back() {
         "<think>\nActually, wait, actually\n</think>\nLet me read it.",
     );
     let before = context.history_tokens();
-    let message = crate::auto_continue::loop_cut_message(1, 3);
-    assert!(crate::auto_continue::is_loop_cut_message(&message));
+    let message = crate::auto_continue_messages::loop_cut_message(1, 3);
+    assert!(crate::auto_continue_messages::is_loop_cut_message(&message));
     context.add_message("user", &message);
     assert!(context.history_tokens() < before + estimate_tokens(&message));
     let sent = context.prepare_api_context().into_messages();

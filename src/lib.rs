@@ -7,6 +7,7 @@ pub mod app;
 pub mod auto_approve;
 #[cfg(feature = "native")]
 pub mod auto_continue;
+pub mod auto_continue_messages;
 #[cfg(feature = "native")]
 pub mod background;
 #[path = "tools/calculate/expression.rs"]
