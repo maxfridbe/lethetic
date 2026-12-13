@@ -45,6 +45,22 @@ fn azure_config() -> Result<Config, String> {
         thinking: azure.thinking,
         extra_body: azure.extra_body.clone(),
         context_mode: azure.context_mode,
+        watchers: Vec::new(),
+        compact_at_percent: None,
+        compact_target_percent: None,
+        auto_approve: false,
+        auto_approve_deny: Vec::new(),
+        record_tokens: false,
+        auto_continue: None,
+        auto_continue_max: None,
+        fresh_session_per_step: None,
+        replay_thinking: None,
+        review_screen_steps: None,
+        check_timeout_secs: None,
+        review_model: None,
+        review_server: None,
+        approval_reminder_secs: None,
+        reviewer: false,
     })
 }
 

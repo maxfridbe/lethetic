@@ -130,6 +130,79 @@ fn append_tool_result_block(app: &mut App, content: String, title: String, is_er
     }
 }
 
+/// Append `message` as a user message and ask the provider again.
+fn send_automatic_follow_up(context: &mut RuntimeContext<'_>, message: &str) {
+    context
+        .app
+        .add_segment(format!("\n{message}\n"), BlockType::Text);
+    context.app.context_manager.add_message("user", message);
+    context.app.is_processing = true;
+    context.app.tool_calls_processed_this_request = false;
+    context.app.tool_call_dispatched = false;
+    context.app.server_prompt_tokens = None;
+    context.app.server_completion_tokens = None;
+    context.app.server_usage = None;
+    context.full_response_content.clear();
+    context.cancellation_token = CancellationToken::new();
+    context.app.parser.reset();
+    if persist_before_side_effect(
+        context.app,
+        "send the automatic provider follow-up",
+        SideEffectKind::Provider,
+    ) && let Err(error) = trigger_persisted_provider_request(
+        context.app,
+        &context.client,
+        context.config,
+        &context.tx,
+        &context.cancellation_token,
+    ) {
+        record_provider_start_failure(
+            context.app,
+            "Automatic provider follow-up",
+            &error,
+        );
+    }
+}
+
+/// The loop detector cut this reply off. With todos still open, tell the model
+/// and ask again (same switch and limit as the other automatic follow-ups)
+/// instead of going idle as if the user had pressed stop.
+fn continue_after_loop_cut(context: &mut RuntimeContext<'_>, turn: Option<String>) {
+    context.app.stop_reason = "⚠ Loop detected — reply cut off".to_string();
+    if !context.config.auto_continue_enabled()
+        || context.lifecycle.is_shutting_down()
+        || !lethetic::auto_continue::has_open_todos(&context.app.todos)
+    {
+        return;
+    }
+    let max = context.config.auto_continue_limit();
+    let decision = context.app.auto_continue.decide(true, max);
+    lethetic::auto_continue::emit(decision, max, "loop_cut", "");
+    match decision {
+        lethetic::auto_continue::Decision::Continue { count } => {
+            context
+                .app
+                .log_debug(&format!("AUTO_CONTINUE: after loop cut ({count}/{max})"));
+            context.app.stop_reason =
+                format!("→ Loop detected, reply cut off — auto-continue {count}/{max}");
+            // Settling the cancelled request closed the turn; a provider
+            // request is refused without one.
+            if let Some(turn) = turn {
+                context.app.resume_logical_turn(turn);
+            }
+            send_automatic_follow_up(
+                context,
+                &lethetic::auto_continue::loop_cut_message(count, max),
+            );
+        }
+        lethetic::auto_continue::Decision::GaveUp { count } => {
+            context.app.stop_reason =
+                format!("⚠ Loop detected again — auto-continue gave up after {count}");
+        }
+        lethetic::auto_continue::Decision::Stop => {}
+    }
+}
+
 fn settle_provider_cancellation(context: &mut RuntimeContext<'_>) {
     context.app.request_start_time = None;
     context.full_response_content.clear();
@@ -408,6 +481,9 @@ pub(crate) async fn handle_stream_event(
     context: &mut RuntimeContext<'_>,
     stream_event: StreamEvent,
 ) -> StreamControl {
+    lethetic::watchers::observe_stream(&stream_event, &context.config.model);
+    #[cfg(unix)]
+    lethetic::agentmode::observe_stream(&stream_event, &context.config.model);
     match stream_event {
         StreamEvent::CompactionChunk(text) => {
             crate::compaction::append_chunk(context.app, &text);
@@ -669,6 +745,7 @@ pub(crate) async fn handle_stream_event(
                         }
                         context.app.add_segment(loop_msg, BlockType::Text);
                         context.app.stop_reason = "Containing looped provider request…".to_string();
+                        context.app.loop_cut = true;
                         context.app.last_loop_detection_time = Some(std::time::Instant::now());
                         context.app.loop_detection_count =
                             context.app.loop_detection_count.saturating_add(1);
@@ -767,7 +844,10 @@ pub(crate) async fn handle_stream_event(
             is_error,
             provenance,
         } => {
-            if func_name == "todowrite" || func_name == "python" {
+            if matches!(
+                func_name.as_str(),
+                "todowrite" | "review_step" | "python" | "task"
+            ) {
                 context.app.refresh_todos();
             }
             let presentation_id = id.as_deref().unwrap_or("local_operation");
@@ -809,6 +889,7 @@ pub(crate) async fn handle_stream_event(
                     .unwrap_or(serde_json::json!({}));
                 let success = !presented.is_error;
                 let mut full_result = presented.context;
+                let raw_result = full_result.clone();
                 let ui_result = presented.ui;
 
                 let description = context
@@ -944,43 +1025,18 @@ pub(crate) async fn handle_stream_event(
                     );
                 }
 
-                // Duplicate tool call detection: same (tool, key-args) called 2+ times for edit/replace_text, 3+ for others
+                // Duplicate tool call detection: the same call with the same result
+                // 2+ times in a row for edit/replace_text, 3+ for others.
                 {
-                    let path = tool_args["path"]
-                        .as_str()
-                        .or_else(|| tool_args["file_path"].as_str())
-                        .unwrap_or("");
-                    let fingerprint = match func_name.as_str() {
-                        "read_file" => format!("read_file:{}", path),
-                        "read_file_lines" => format!(
-                            "read_file_lines:{}:{}-{}",
-                            path,
-                            tool_args["start_line"].as_u64().unwrap_or(0),
-                            tool_args["end_line"].as_u64().unwrap_or(0)
-                        ),
-                        "search_text" => format!(
-                            "search_text:{}:{}",
-                            tool_args["pattern"].as_str().unwrap_or(""),
-                            path
-                        ),
-                        "run_shell_command" => format!(
-                            "run_shell_command:{}",
-                            tool_args["command"].as_str().unwrap_or("")
-                        ),
-                        other => format!(
-                            "{}:{}",
-                            other,
-                            serde_json::to_string(&tool_args).unwrap_or_default()
-                        ),
-                    };
-                    let count = {
-                        let c = context
-                            .app
-                            .tool_call_fingerprints
-                            .entry(fingerprint)
-                            .or_insert(0);
-                        *c += 1;
-                        *c
+                    let count = if std::mem::take(&mut context.app.repeat_refused) {
+                        0
+                    } else {
+                        context.app.repeat_guard.record(
+                            &func_name,
+                            &tool_args,
+                            &raw_result,
+                            presented.is_error,
+                        )
                     };
                     let dup_threshold = match func_name.as_str() {
                         "edit" | "replace_text" => 2,
@@ -1018,7 +1074,7 @@ pub(crate) async fn handle_stream_event(
                                 count
                             ),
                             other => format!(
-                                "You have called `{}` with identical parameters {} times. \
+                                "You have called `{}` with identical parameters {} times and received the same result. \
                      Try a different approach or a different tool.",
                                 other, count
                             ),
@@ -1076,6 +1132,20 @@ pub(crate) async fn handle_stream_event(
                             BlockType::Text,
                         );
                     }
+                    context.app.save_session();
+                    context.app.should_redraw = true;
+                } else if let Some(step) = crate::step_session::due(context) {
+                    // The next step starts in a new session once the run loop
+                    // sees that everything is idle.
+                    context.app.pending_handoff = Some(step);
+                    context.app.is_processing = false;
+                    context.app.tool_calls_processed_this_request = false;
+                    context.app.tool_call_dispatched = false;
+                    context.app.tool_call_pos = None;
+                    context.app.request_start_time = None;
+                    context.full_response_content.clear();
+                    context.app.parser.reset();
+                    context.app.settle_logical_turn();
                     context.app.save_session();
                     context.app.should_redraw = true;
                 } else {
@@ -1242,7 +1312,11 @@ pub(crate) async fn handle_stream_event(
                 .app
                 .log_debug(&format!("REQUEST_CANCELLED: {request_id}"));
             if context.cancellation_pending {
+                let turn = context.app.active_logical_turn_id.clone();
                 settle_provider_cancellation(context);
+                if std::mem::take(&mut context.app.loop_cut) && !context.app.is_processing {
+                    continue_after_loop_cut(context, turn);
+                }
             }
         }
         StreamEvent::UsageUpdate { request_id, usage } => {
@@ -1332,45 +1406,67 @@ pub(crate) async fn handle_stream_event(
                     }
                 }
 
+                if context.app.tool_calls_processed_this_request {
+                    context.app.auto_continue.reset();
+                }
                 if !context.app.tool_calls_processed_this_request {
                     context
                         .app
                         .context_manager
                         .upsert_assistant_message(&context.full_response_content, provider_content);
 
-                    // Detect "intention text": model described an action in plain text
-                    // but never issued a tool call. Re-prompt once so it acts.
-                    if looks_like_intention_without_action(&context.full_response_content) {
-                        context.app.log_debug("INTENT_TEXT_DETECTED: model described action without tool call — re-prompting");
-                        context.app.stop_reason =
-                            "→ Described action without tool call — re-prompting".to_string();
-                        context.app.context_manager.add_message("user", "You described an action but did not call a tool. Please call the appropriate tool now.");
-                        context.app.is_processing = true;
-                        context.app.tool_calls_processed_this_request = false;
-                        context.app.tool_call_dispatched = false;
-                        context.app.server_prompt_tokens = None;
-                        context.app.server_completion_tokens = None;
-                        context.app.server_usage = None;
-                        context.full_response_content.clear();
-                        context.cancellation_token = CancellationToken::new();
-                        context.app.parser.reset();
-                        if persist_before_side_effect(
-                            context.app,
-                            "send the automatic provider follow-up",
-                            SideEffectKind::Provider,
-                        ) && let Err(error) = trigger_persisted_provider_request(
-                            context.app,
-                            &context.client,
-                            context.config,
-                            &context.tx,
-                            &context.cancellation_token,
-                        ) {
-                            record_provider_start_failure(
-                                context.app,
-                                "Automatic provider follow-up",
-                                &error,
+                    // A stop mid-task: no tool call, the reply is empty or only
+                    // announces the next step (and todos are open), or it
+                    // describes an action in plain text. Append one automatic
+                    // follow-up and ask again, at most auto_continue_max times
+                    // in a row.
+                    let max = context.config.auto_continue_limit();
+                    let unfinished = context.config.auto_continue_enabled()
+                        && lethetic::auto_continue::is_unfinished_stop(
+                            &lethetic::auto_continue::StopFacts {
+                                raw_text: &context.full_response_content,
+                                tool_names: &[],
+                                open_todos: lethetic::auto_continue::has_open_todos(
+                                    &context.app.todos,
+                                ),
+                                cancelled: false,
+                            },
+                        );
+                    let intent = !unfinished
+                        && looks_like_intention_without_action(&context.full_response_content);
+                    let decision = context.app.auto_continue.decide(unfinished || intent, max);
+                    let visible =
+                        lethetic::auto_continue::visible_text(&context.full_response_content);
+                    let reason = if unfinished { "unfinished_stop" } else { "intent_text" };
+                    lethetic::auto_continue::emit(decision, max, reason, &visible);
+                    if let lethetic::auto_continue::Decision::GaveUp { count } = decision {
+                        context.app.log_debug(&format!(
+                            "AUTO_CONTINUE_GAVE_UP: {count} automatic continuations in a row"
+                        ));
+                        context.app.add_segment(
+                            format!(
+                                "\n{} still no tool call after {count} automatic continuations; stopping.\n",
+                                lethetic::auto_continue::MESSAGE_PREFIX
+                            ),
+                            BlockType::Text,
+                        );
+                    }
+                    if let lethetic::auto_continue::Decision::Continue { count } = decision {
+                        let message = if unfinished {
+                            context.app.log_debug(&format!(
+                                "AUTO_CONTINUE: unfinished stop without tool call ({count}/{max})"
+                            ));
+                            context.app.stop_reason = format!(
+                                "→ Stopped mid-task without a tool call — auto-continue {count}/{max}"
                             );
-                        }
+                            lethetic::auto_continue::message(count, max)
+                        } else {
+                            context.app.log_debug("INTENT_TEXT_DETECTED: model described action without tool call — re-prompting");
+                            context.app.stop_reason =
+                                "→ Described action without tool call — re-prompting".to_string();
+                            "You described an action but did not call a tool. Please call the appropriate tool now.".to_string()
+                        };
+                        send_automatic_follow_up(context, &message);
                         return StreamControl::BreakBatch;
                     }
 
@@ -1382,6 +1478,11 @@ pub(crate) async fn handle_stream_event(
                         false,
                         context.app.max_tokens,
                     );
+                    if let lethetic::auto_continue::Decision::GaveUp { count } = decision {
+                        context.app.stop_reason = format!(
+                            "⚠ Stopped without a tool call — auto-continue gave up after {count}"
+                        );
+                    }
                 } else if let Some(tool_name) = context
                     .app
                     .pending_tool_call
@@ -1450,7 +1551,11 @@ pub(crate) async fn handle_stream_event(
 
                 if context.app.tool_calls_processed_this_request
                     && context.app.pending_tool_call.is_some()
-                    && context.app.approval_matches_current_policy()
+                    && context
+                        .app
+                        .pending_tool_call
+                        .as_ref()
+                        .is_some_and(|call| context.app.tool_call_auto_approved(call))
                     && !context.app.tool_call_dispatched
                 {
                     dispatch_auto_approved_tool(

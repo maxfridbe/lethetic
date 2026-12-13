@@ -1,0 +1,4 @@
+{
+ "confirm_regex": "(?i)(existing|todo\\\\.py)",
+ "correction": "NO. Modify the existing todo.py (add a stats subcommand next to add/done/list). Do not create a new app or new modules."
+}

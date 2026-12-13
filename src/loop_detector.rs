@@ -65,6 +65,31 @@ pub struct LoopDetector {
     pub config: LoopDetectorConfig,
 }
 
+/// Characters of recent text in which `phrase_threshold` self-correction
+/// phrases mean a loop.
+const PHRASE_WINDOW_CHARS: usize = 2_000;
+
+fn tail_chars(text: &str, count: usize) -> &str {
+    match text.char_indices().rev().nth(count.saturating_sub(1)) {
+        Some((index, _)) => &text[index..],
+        None => text,
+    }
+}
+
+fn collapse_whitespace(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut in_space = false;
+    for c in text.chars() {
+        if !c.is_whitespace() {
+            out.push(c);
+        } else if !in_space {
+            out.push(' ');
+        }
+        in_space = c.is_whitespace();
+    }
+    out
+}
+
 impl LoopDetector {
     pub fn new(config: LoopDetectorConfig) -> Self {
         Self { config }
@@ -98,9 +123,13 @@ impl LoopDetector {
                 "Trying again",
                 "Wait I'll try",
             ];
+            // Only recent text counts: long, healthy reasoning says "Wait," ten
+            // times over 8-20K characters; a model going in circles says it
+            // every sentence or two.
+            let recent = tail_chars(content, PHRASE_WINDOW_CHARS);
             let mut total_phrases = 0;
             for p in phrases {
-                total_phrases += content.matches(p).count();
+                total_phrases += recent.matches(p).count();
             }
             if total_phrases >= self.config.phrase_threshold {
                 return Some(Detection {
@@ -115,6 +144,9 @@ impl LoopDetector {
 
         // 3. N-Gram Repetition Check
         if self.config.mode == LoopDetectionMode::NGram || self.config.mode.uses_patterns() {
+            // Indentation is not repetition: a window over nested code is
+            // mostly spaces and matches any similar nesting.
+            let content = &collapse_whitespace(content);
             let chars: Vec<char> = content.chars().collect();
             if chars.len() >= self.config.ngram_window * 2 {
                 let window_size = self.config.ngram_window;
@@ -181,6 +213,19 @@ mod tests {
     }
 
     #[test]
+    fn deeply_indented_code_is_not_a_loop() {
+        let detector = LoopDetector::new(LoopDetectorConfig::default());
+        let indent = " ".repeat(52);
+        let mut code = String::new();
+        for (index, line) in ["RichText::new(name)", ".size(16.0)", ".strong()", ".color(WHITE),", "RichText::new(day)", ".size(11.0)", ".strong()", ".color(GRAY),", "RichText::new(label)", ".size(14.0)", ".strong()", ".color(BLUE),", "RichText::new(total)", ".size(12.0)", ".strong()", ".color(RED),"].iter().enumerate() {
+            code.push_str(&format!("{indent}{line}\n"));
+            assert!(detector.check(&code).is_none(), "line {index}");
+        }
+        let looping = format!("{indent}Let me read the file again and then decide what to do next with it.\n").repeat(9);
+        assert!(detector.check(&looping).is_some());
+    }
+
+    #[test]
     fn test_ngram_detection() {
         let config = LoopDetectorConfig {
             mode: LoopDetectionMode::NGram,
@@ -210,6 +255,23 @@ mod tests {
                 .is_some()
         );
         assert!(detector.check("I will do this normally.").is_none());
+    }
+
+    /// Shaped like the qwen4 replies cut on 2026-12-12: ten corrections spread
+    /// over ~8K characters of different text.
+    #[test]
+    fn corrections_spread_over_long_reasoning_are_not_a_loop() {
+        let detector = LoopDetector::new(LoopDetectorConfig::default());
+        let mut long = String::new();
+        for step in 0..30 {
+            long.push_str("Wait, ");
+            for word in 0..130 {
+                long.push_str(&format!("w{}é ", step * 1_000 + word));
+            }
+            assert!(detector.check(&long).is_none(), "cut at step {step}");
+        }
+        let circles: String = (0..10).map(|n| format!("Wait, option {n} is better. ")).collect();
+        assert!(detector.check(&format!("{long}{circles}")).is_some());
     }
 
     #[test]

@@ -1,0 +1,1 @@
+Summarize what docs/DESIGN.md says about the caching strategy, in two sentences.

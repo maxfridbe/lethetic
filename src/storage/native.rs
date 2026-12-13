@@ -122,6 +122,17 @@ pub fn append(directory: &Path, name: &str, bytes: &[u8]) -> Result<(), String> 
 /// Read a database-backed artifact by its historical logical path, or an
 /// ordinary workspace/export file. Content consumers retain their path API.
 pub fn read_path(path: &Path) -> Result<Vec<u8>, String> {
+    // Opening a FIFO/device/socket for reading can block forever (and the
+    // tool cannot be cancelled), e.g. a model reading the agentmode pipe.
+    if let Ok(meta) = std::fs::metadata(path)
+        && !meta.is_file()
+        && !meta.is_dir()
+    {
+        return Err(format!(
+            "{} is not a regular file (pipe, device or socket); refusing to read it",
+            path.display()
+        ));
+    }
     if is_content_path(path) {
         let directory = path.parent().ok_or("missing artifact directory")?;
         let name = path

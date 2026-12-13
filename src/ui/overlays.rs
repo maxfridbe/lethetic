@@ -620,6 +620,25 @@ fn render_approval(f: &mut ratatui::Frame, app: &mut App) {
             Span::styled(&tc.function.name, Style::default().fg(app.theme.success_fg)),
         ])]);
 
+        let waiting = app
+            .interaction_watch
+            .waiting()
+            .map_or(0, |waiting| waiting.as_secs());
+        display_text.lines.push(Line::from(format!(
+            "Why: {} · waiting {}m{:02}s",
+            app.approval_rule(tc),
+            waiting / 60,
+            waiting % 60
+        )));
+        if let Some(command) = tc.function.arguments["command"].as_str() {
+            display_text.lines.push(Line::from("Command:"));
+            display_text.lines.extend(
+                command
+                    .lines()
+                    .map(|line| Line::from(format!("  {line}"))),
+            );
+        }
+
         if is_python {
             display_text.lines.extend(render_python_call(
                 &tc.function.arguments,

@@ -1,0 +1,2 @@
+The file screenshot.png in this directory shows a number. Look at the image with the process_image tool and write
+the number it shows into answer.txt (just the digits).

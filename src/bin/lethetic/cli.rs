@@ -56,6 +56,11 @@ pub(crate) struct Cli {
     pub(crate) wfe_disable_authtoken: bool,
     pub(crate) service: bool,
     pub(crate) help: bool,
+    pub(crate) version: bool,
+    /// `--agentmode [DIR]`: FIFO controller interface directory.
+    pub(crate) agentmode: Option<PathBuf>,
+    /// `--config FILE`: alternate config file.
+    pub(crate) config_path: Option<PathBuf>,
 }
 
 fn looks_like_flag(value: &str) -> bool {
@@ -80,6 +85,9 @@ impl Cli {
             wfe_disable_authtoken: false,
             service: false,
             help: false,
+            version: false,
+            agentmode: None,
+            config_path: None,
         };
         let mut index = 0;
         while index < arguments.len() {
@@ -211,6 +219,9 @@ impl Cli {
                         .ok_or_else(|| "--rc-token-file requires a file path".to_string())?;
                     cli.wfe_auth_token_file = Some(PathBuf::from(value));
                 }
+                "--rc-new-key" | "--wfe-new-key" => {
+                    lethetic::wfe::security::request_token_rotation();
+                }
                 "--rc-open" | "--wfe-disable-authtoken" => {
                     if cli.wfe_disable_authtoken {
                         return Err("--rc-open may be supplied only once".to_string());
@@ -235,6 +246,30 @@ impl Cli {
                     break;
                 }
                 "--help" | "-h" => cli.help = true,
+                "--version" | "-V" => cli.version = true,
+                "--agentmode" => {
+                    if cli.agentmode.is_some() {
+                        return Err("--agentmode may be supplied only once".to_string());
+                    }
+                    cli.agentmode = Some(match arguments.get(index + 1).map(String::as_str) {
+                        Some(value) if !looks_like_flag(value) && !value.trim().is_empty() => {
+                            index += 1;
+                            PathBuf::from(value)
+                        }
+                        _ => PathBuf::from(".lethetic/agent"),
+                    });
+                }
+                "--config" => {
+                    if cli.config_path.is_some() {
+                        return Err("--config may be supplied only once".to_string());
+                    }
+                    index += 1;
+                    let value = arguments
+                        .get(index)
+                        .filter(|value| !value.is_empty())
+                        .ok_or_else(|| "--config requires a file path".to_string())?;
+                    cli.config_path = Some(PathBuf::from(value));
+                }
                 argument => return Err(format!("unknown argument {argument:?}")),
             }
             index += 1;
@@ -265,6 +300,9 @@ impl Cli {
         }
         if self.new_session && self.session_id.is_some() {
             return Err("--new-session conflicts with --session-id".to_string());
+        }
+        if self.agentmode.is_some() && (self.command.is_some() || self.service) {
+            return Err("--agentmode cannot be used with --command or --rc-only".to_string());
         }
         if self.service && self.command.is_some() {
             return Err("--rc-only conflicts with --command".to_string());
@@ -371,8 +409,13 @@ HEADLESS:\n  \
   --dotnet-only            C# tool only in isolated Podman; no host SDK.\n  \
   --command <PROMPT>        Run one agent request and exit. Put this option last.\n  \
   --timeout-seconds <N>     Headless deadline (default: {DEFAULT_HEADLESS_TIMEOUT_SECONDS}).\n\n\
+AGENT CONTROL:\n  \
+  --agentmode [DIR]         Expose FIFOs DIR/in and DIR/out (default .lethetic/agent) speaking NDJSON;\n      \
+      see docs/agentmode.md. Works together with --rc.\n\n\
 OTHER:\n  \
-  -h, --help                Show this help.\n\n\
+  --config <FILE>           Use this config file (profiles beside the global config are trusted).\n  \
+  -h, --help                Show this help.\n  \
+  -V, --version             Print the version.\n\n\
 Legacy spellings still work: --wfe-remote-control <HTTPS_URL>, --wfe-files localonly,\n\
 --wfe-disable-authtoken, --service, --wfe-tls-cert/--wfe-tls-key/--wfe-auth-token-file,\n\
 --python-fully-isolated, --python-isolated-with-nonlocal-network, --python-isolated-permissive."

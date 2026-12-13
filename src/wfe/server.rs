@@ -14,7 +14,8 @@ use super::runtime::{
     WfeFrontendHandle,
 };
 use super::security::{
-    ControllerAuthenticationMode, MAX_TOKEN_FILE_BYTES, PreparedSecurity, SecurityProfile,
+    ControllerAuthenticationMode, ControllerProof, MAX_TOKEN_FILE_BYTES, PreparedSecurity,
+    ProofReplayCache, SecurityProfile,
     WfeTarget, validate_concrete_ip,
 };
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
@@ -459,6 +460,7 @@ struct ServerState {
     process_cookie: ProcessCookie,
     websocket_protocol: WebSocketProtocol,
     authentication_attempts: tokio::sync::Mutex<AuthAttemptLimiter>,
+    proof_replay: tokio::sync::Mutex<ProofReplayCache>,
     authentication_slots: Arc<Semaphore>,
     clients: Arc<Semaphore>,
     next_connection_ordinal: AtomicU64,
@@ -512,6 +514,7 @@ impl ServerState {
             process_cookie,
             websocket_protocol,
             authentication_attempts: tokio::sync::Mutex::new(AuthAttemptLimiter::default()),
+            proof_replay: tokio::sync::Mutex::new(ProofReplayCache::default()),
             authentication_slots: Arc::new(Semaphore::new(WFE_AUTH_CONCURRENCY)),
             clients: Arc::new(Semaphore::new(WFE_AUTHENTICATED_CLIENT_CAPACITY)),
             next_connection_ordinal: AtomicU64::new(1),
@@ -529,6 +532,12 @@ fn build_router(state: Arc<ServerState>) -> Router {
         .route("/", get(index_asset))
         .route("/auth", post(authenticate))
         .route("/auth/session", post(authenticate_session))
+        .route(
+            "/upload-image",
+            post(upload_image).layer(axum::extract::DefaultBodyLimit::max(
+                crate::images::MAX_UPLOAD_BYTES + 1024,
+            )),
+        )
         .route("/ws", get(upgrade_websocket));
     let router = if state.files.is_some() {
         files::register(router)
@@ -633,7 +642,18 @@ async fn not_found() -> Response {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AuthenticationRequest {
-    token: String,
+    #[serde(default)]
+    token: Option<String>,
+    #[serde(default)]
+    proof: Option<AuthenticationProof>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AuthenticationProof {
+    salt: String,
+    time: u64,
+    hmac: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -738,10 +758,36 @@ async fn authenticate_request(
                 Ok(request) => request,
                 Err(_) => return plain_response(StatusCode::BAD_REQUEST, "invalid request"),
             };
-            let token = Zeroizing::new(request.token);
-            if token.len() > MAX_TOKEN_FILE_BYTES
-                || !state.security.verify_controller_token(token.as_str())
-            {
+            let accepted = match (request.token, request.proof) {
+                (Some(token), None) => {
+                    let token = Zeroizing::new(token);
+                    token.len() <= MAX_TOKEN_FILE_BYTES
+                        && state.security.verify_controller_token(token.as_str())
+                }
+                (None, Some(proof)) => {
+                    let origin = headers
+                        .get(ORIGIN)
+                        .and_then(|value| value.to_str().ok())
+                        .unwrap_or_default();
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|elapsed| elapsed.as_secs())
+                        .unwrap_or(0);
+                    let mut replay = state.proof_replay.lock().await;
+                    state.security.verify_controller_proof(
+                        &ControllerProof {
+                            salt: &proof.salt,
+                            time: proof.time,
+                            hmac: &proof.hmac,
+                        },
+                        origin,
+                        now,
+                        &mut replay,
+                    )
+                }
+                _ => return plain_response(StatusCode::BAD_REQUEST, "invalid request"),
+            };
+            if !accepted {
                 return plain_response(StatusCode::UNAUTHORIZED, "authentication rejected");
             }
         }
@@ -789,6 +835,47 @@ fn rate_limited_response() -> Response {
         .headers_mut()
         .insert(RETRY_AFTER, HeaderValue::from_static("60"));
     response
+}
+
+/// `POST /upload-image` (raw image bytes): authenticated like the WebSocket (exact
+/// origin + process cookie). Resizes, stores the image under `.lethetic/images/`
+/// and returns `{marker, width, height, thumb}` for the composer.
+async fn upload_image(
+    State(state): State<Arc<ServerState>>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if !exact_origin(&headers, &state) {
+        return plain_response(StatusCode::FORBIDDEN, "request origin rejected");
+    }
+    if !state.process_cookie.verify_headers(&headers) {
+        return plain_response(StatusCode::UNAUTHORIZED, "authentication rejected");
+    }
+    if body.len() > crate::images::MAX_UPLOAD_BYTES {
+        return plain_response(StatusCode::PAYLOAD_TOO_LARGE, "image exceeds 10 MB");
+    }
+    let bytes = body.to_vec();
+    let result = tokio::task::spawn_blocking(move || {
+        let cwd = std::env::current_dir().map_err(|error| error.to_string())?;
+        let prepared = crate::images::prepare(&bytes, crate::images::DEFAULT_LONG_EDGE)?;
+        let marker = crate::images::store(&cwd, &prepared)?;
+        let thumb = crate::images::thumbnail_data_uri(&prepared.png)?;
+        Ok::<_, String>(serde_json::json!({
+            "marker": marker, "width": prepared.width, "height": prepared.height, "thumb": thumb
+        }))
+    })
+    .await;
+    match result {
+        Ok(Ok(value)) => {
+            let mut response = Response::new(Body::from(value.to_string()));
+            response
+                .headers_mut()
+                .insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            response
+        }
+        Ok(Err(_)) => plain_response(StatusCode::BAD_REQUEST, "unsupported, corrupt or oversized image"),
+        Err(_) => plain_response(StatusCode::INTERNAL_SERVER_ERROR, "server unavailable"),
+    }
 }
 
 async fn upgrade_websocket(

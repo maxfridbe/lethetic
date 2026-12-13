@@ -35,6 +35,7 @@ pub(crate) use transcript::{
     reconcile_interrupted_tool_error_blocks,
 };
 
+pub use accounting::PARTIAL_CHECKPOINT_INTERVAL;
 pub(crate) use accounting::apply_accounting_totals_to_user_block;
 pub(crate) use session_state::{append_session_file, write_session_file};
 
@@ -101,6 +102,8 @@ pub struct App {
     pub(crate) session_times_tick: Option<std::time::Instant>,
     pub shell_approval_mode: ApprovalMode,
     pub show_approval_prompt: bool,
+    /// Images attached to the next prompt: (marker, width, height).
+    pub pending_images: Vec<(String, u32, u32)>,
     pub python_approval_show_original: bool,
     pub python_approval_scroll: u16,
     pub spinner_index: usize,
@@ -164,6 +167,8 @@ pub struct App {
     pub loop_detector: LoopDetector,
     pub last_block_content: String,
     pub loop_detection_count: usize,
+    /// The loop detector (not the user) is cancelling the current request.
+    pub loop_cut: bool,
     pub last_loop_detection_time: Option<std::time::Instant>,
     pub is_loading_session: bool,
     pub load_progress: f32,
@@ -180,7 +185,16 @@ pub struct App {
     pub python_setup: Option<PythonSetupDialog>,
     pub python_policy: PythonPolicyState,
     pub approval_policy_fingerprint: Option<String>,
-    pub tool_call_fingerprints: std::collections::HashMap<String, usize>,
+    /// Refuses calls that can only repeat a known result.
+    pub repeat_guard: crate::repeat_guard::RepeatGuard,
+    /// The next tool result is the guard's refusal, not a real result.
+    pub repeat_refused: bool,
+    pub interaction_watch: crate::interaction_watch::InteractionWatch,
+    /// A todo item became verified in the current tool batch; the next item
+    /// starts in a new session once the batch is done.
+    pub verified_step: Option<String>,
+    /// The turn was ended for a new session, which starts when all is idle.
+    pub pending_handoff: Option<String>,
     pub applied_edits: std::collections::HashSet<String>,
     pub show_model_switcher: bool,
     pub model_switcher_state: ListState,
@@ -228,6 +242,8 @@ pub struct App {
     /// When the streamed reply checkpoint was last written to disk.
     last_partial_checkpoint_save: Option<std::time::Instant>,
     pub todos: crate::todo_store::TodoSnapshot,
+    /// Consecutive automatic continuations (see [`crate::auto_continue`]).
+    pub auto_continue: crate::auto_continue::Counter,
     pub hide_thinking: bool,
     /// Layout of the output panel from the last draw — used for mouse hit-testing.
     pub last_output_rect: Rect,
@@ -260,8 +276,10 @@ impl App {
         let history_state = ListState::default();
 
         let system_prompt_manager = crate::system_prompt::SystemPromptManager::new();
-        let system_prompt = system_prompt_manager
-            .load_prompt("software_engineer")
+        // LETHETIC_PROMPT_FILE (prompt evals, experiments) overrides the template.
+        let system_prompt = std::env::var_os("LETHETIC_PROMPT_FILE")
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .or_else(|| system_prompt_manager.load_prompt("software_engineer"))
             .unwrap_or_else(|| crate::system_prompt::DEFAULT_PROMPT_TEMPLATE.to_string());
 
         let cwd = std::env::current_dir()
@@ -277,6 +295,8 @@ impl App {
             crate::system_prompt::SystemPromptManager::resolve_prompt(&system_prompt, &cwd, config);
         let input_token_budget = config.input_token_budget();
         let mut context_manager = ContextManager::new(input_token_budget, Some(resolved_prompt));
+        context_manager.set_compact_target_tokens(config.compact_target_tokens());
+        context_manager.set_replay_thinking(config.replay_thinking());
         if let Some(mode) = config.context_mode {
             context_manager.mode = mode;
         }
@@ -358,6 +378,7 @@ impl App {
             session_times_tick: None,
             shell_approval_mode: ApprovalMode::None,
             show_approval_prompt: false,
+            pending_images: Vec::new(),
             python_approval_show_original: false,
             python_approval_scroll: 0,
             spinner_index: 0,
@@ -424,6 +445,7 @@ impl App {
             loop_detector: LoopDetector::new(LoopDetectorConfig::default()),
             last_block_content: String::new(),
             loop_detection_count: 0,
+            loop_cut: false,
             last_loop_detection_time: None,
             is_loading_session: false,
             load_progress: 0.0,
@@ -440,7 +462,11 @@ impl App {
             python_setup: None,
             python_policy,
             approval_policy_fingerprint: None,
-            tool_call_fingerprints: std::collections::HashMap::new(),
+            repeat_guard: Default::default(),
+            repeat_refused: false,
+            interaction_watch: Default::default(),
+            verified_step: None,
+            pending_handoff: None,
             applied_edits: std::collections::HashSet::new(),
             show_model_switcher: false,
             model_switcher_state: ListState::default(),
@@ -471,6 +497,7 @@ impl App {
             block_started_at: None,
             tool_call_started_at: None,
             todos: Default::default(),
+            auto_continue: Default::default(),
             hide_thinking: false,
             last_output_rect: Rect::default(),
             last_block_line_counts: Vec::new(),

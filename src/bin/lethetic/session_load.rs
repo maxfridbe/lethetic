@@ -317,7 +317,7 @@ pub(crate) async fn apply_loaded(
         }
     }
     app.context_manager.clear();
-    app.context_manager.set_messages(messages);
+    app.context_manager.set_resumed_messages(messages);
     finish_loaded_view_state(app);
     app.refresh_todos();
     app.needs_save = needs_migration_save;

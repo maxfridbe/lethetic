@@ -484,6 +484,15 @@ pub(crate) fn dispatch_auto_approved_tool(
             serde_json::Value::String(audit_tc_id),
         );
     }
+    if matches!(func_name.as_str(), "review_step" | "todowrite")
+        && let Some(arguments) = args.as_object_mut()
+    {
+        let task = app.task_statement();
+        arguments.insert(
+            lethetic::tools::INTERNAL_TASK_KEY.to_string(),
+            serde_json::Value::String(task),
+        );
+    }
     let current_dir = app.current_dir.clone();
     let ctx_tx = tx.clone();
     let tool_cancel = cancellation_token.clone();

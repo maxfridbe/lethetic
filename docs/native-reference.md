@@ -112,6 +112,40 @@ model_servers:
         effort: max
 ```
 
+`auto_approve: true` (default false; honored only in the trusted global config, never from a project config) approves tool calls without a prompt, except calls that match a built-in heuristic deny-list, which still ask: `sudo`/`rpm-ostree`/`dnf`, `systemctl`, destructive git (`reset --hard`, `clean`, `push`, `rebase`, ...), `podman`/`docker` state changes (`rm`, `rmi`, `system`, ... but not `run --rm`), `rm -r` with a target outside the project, disk tools, `kill`/`pkill`, recursive `chmod`/`chown`, `curl | sh`, any mention of `.ssh`, `.config`, `.bashrc`, `nextcuda`, `/etc/` etc., and file-writing tools aimed outside the project. `auto_approve_deny: [regex, ...]` adds your own patterns. This is a heuristic, not a sandbox; use isolation profiles for containment.
+
+`record_tokens: true` (default false) records every streamed delta, with its timestamp and kind, to the session's `tokens.jsonl` for the `playback` diagnostic (see "Diagnostic tools"). Lines are buffered and written at most every 2 s and once when the reply ends, never per token. While a reply streams, the whole session is checkpointed at most every 5 s.
+
+`auto_continue: true|false` (default: on when `auto_approve` is on or lethetic runs with `--agentmode`, off otherwise) and `auto_continue_max: 3` (default 3; 0 turns it off) handle a model that stops mid-task: a turn ends with no tool call, a pending or in-progress todo is still open, and the visible reply (thinking excluded) is empty, ends with `:` or `…`/`...`, or is short (<= 400 characters) with a sentence starting "Let me", "Now I'll", "Next,", "Continuing", "Now rebuild", "I'll now", "Running", "Rebuilding", "Proceeding" and similar. lethetic then appends one user message starting with `[lethetic auto-continue] (n/max)` ("You stopped without calling a tool. Continue with the next step now by calling the appropriate tool. If you are finished, give the final answer in the required format.") and asks again. It never continues a reply that ends with `?`, a final answer containing `Changed:`/`Verified:`, a turn with any tool call (including `ask_the_user`/`restate_task`), or a turn the user cancelled. A reply cut off by the loop detector is continued too (open todos, same limit), with a message telling the model not to repeat its plan. A turn with tool calls and every new user prompt reset the count; after `auto_continue_max` continuations in a row lethetic stops normally and says so (TUI stop reason, a transcript line, and the `auto_continue_gave_up` event). The message is only appended (the announcement stays as the model sent it), so the prompt cache keeps the whole history. Both the TUI/agentmode loop and headless runs (`--command`, sub-agents) use it; headless runs have no agentmode, so there it is on only with `auto_approve` or `auto_continue: true`.
+
+### Verified steps
+
+A todo item can carry a `check`: a shell command that exits 0 only when the item is done. When the model marks the item `completed`, lethetic runs the check itself (in the working directory, at most `check_timeout_secs`, default 1800). On exit 0 the item becomes `verified`; otherwise it goes back to `in_progress` and the model gets the output. `completed` without a check stays what it is: a claim.
+
+Rules the model cannot get around through `todowrite`: only lethetic sets `verified`; a check is fixed once work on its item has started (also when the item is moved back to pending); an unfinished item with a check can be cancelled but not left out; a check that always succeeds (`true`, `... || true`, a plain `echo`) is refused. Checks are screened by `auto_approve_deny` like shell commands. What this does not cover: a model that edits the script its check runs. That is the reviewer's job.
+
+`review_step(todo_id)` gives a started or completed item to an independent reviewer: a separate agent with read-only tools (read, list, search) that sees the confirmed contract, what the user said, the item with its notes, the check output and the diff since the item was started, but not the conversation. Its last line decides: `VERDICT: PASS` makes the item `verified`, `VERDICT: FAIL` reopens it with the findings, no verdict leaves it unverified. A failing check is reported without asking the reviewer. `review_model: ID` (and `review_server: ID`, a configured model server) selects another model; default is the session's own.
+
+Steps that change the screen: "it compiles" or a passing test does not verify them. An item counts as one when the model set `visual` on it or when files that draw something changed since it was started (`.css`, `.html`, `.tsx`, ..., or source files with a word like `ui`, `view`, `screen`, `widget` in the path; tests and docs excluded). When it is completed, lethetic runs its check, then starts the review by itself. The item must name `screenshots` (up to 6 image files); each has to be readable and newer than the last change to those files. The reviewer gets the pictures with its first message and can open them again with `process_image`. If the app cannot be run, `no_screenshots` holds the reason, which the reviewer judges and the proof line repeats. After three rejections the item is no longer reviewed automatically and stays unverified. `review_screen_steps: false` turns this off.
+
+`notes` are required (at least 100 characters) to finish an item while others are open and `fresh_session_per_step` is on: the next session sees only them.
+
+`fresh_session_per_step: true|false` (default true): when an item becomes `verified` and others are open, the next one starts in a new session. Its first message starts with `[lethetic step handoff]` and holds the user's messages, the finished items with proof and `notes`, the files changed, the places looked up outside the project in earlier steps (library sources; the last 40, each with the first line found) and the next item. The system prompt with the confirmed contract is unchanged, so the server's prompt cache still covers it. The old session is saved and can be resumed. It is skipped while a background task runs. If the new session cannot be created, work goes on in the old one.
+
+### Repeated calls
+
+When the same tool call (ignoring `description`, `tool_call_id`, `todo_id`) returned the same result three times in a row and nothing has happened since that could change it (a successful edit, or a command with a new result), the next one is not run: the model gets the known result and is told so. Durations in the output are ignored when comparing. After three refusals with no other tool run in between, the turn ends and `repeat_stopped` is sent. Never refused: `background_task`, commands containing `sleep`, `wait` or `watch`, and calls whose last run is over 2 minutes ago. A new user prompt starts the count again. Sub-agents and `--command` runs follow the same rule; there a stop is an error.
+
+`compact_at_percent: 80` (10-100, default 100) is the history budget: when history reaches that percent of the context window (applies to `context_size` and `context_limits` budgets) it is compacted. `compact_target_percent: 55` (10-95, default 55; kept below 90% of the budget) is where a compaction brings it down to. Between the two marks nothing already sent is ever rewritten, so a local server with a prefix cache (nextcuda, llama.cpp) reuses the whole processed prompt and reads only the new tail; each compaction costs one full re-read, once per (budget - target) of growth.
+
+`replay_thinking: true|false` (default false; Chat Completions only) sends the model's earlier reasoning back as `reasoning_content`, within a quarter of the history budget, never that of a reply cut off as a loop. Off by default because it was worse in a test with qwen4 (2026-12-12, 11 points of two real sessions, two samples each): median reply 163 and 208 tokens without it, 3,641 and 3,946 with it, and 5 of 22 replies ended without an action. Sending only the last 1,500 characters of each turn was in between (918 and 2,452).
+
+A compaction, in order: omits old images; shortens tool results older than the newest six to their first and last 20 lines (in the stored transcript, once); and, if history is still above the target, drops whole old turns (cut only at a user message, so a tool call is never separated from its result; the latest user turn is never dropped), leaving one system note `[lethetic compaction] N earlier messages were dropped ...`. A resumed session above the target is compacted once on load.
+
+Cached files (`<latest_files>`, `<active_file>`), the todo list and background tasks change from request to request, so they are sent in one trailing user message, `<working_context>`, after the last real message; the user's own messages are sent as typed. At most 16 KiB of cached file text is repeated there, because that message is never in the server's prompt cache; a larger file is only named, with a hint to use `read_file_lines`. A working-directory change is sent in place as a `[System note]` user message instead of being added to the system message.
+
+Each request appends a line to the session's `cache.jsonl` (`prompt_tokens`, `cached_tokens` as reported by the server, `estimated_tokens`, and `common_prefix` / `previous_history` / `prefix_stable` / `first_changed` / `prefix_hash`: whether every message of the previous request reappeared byte for byte). `prefix_stable: false` outside a compaction means something rewrote old messages and the server had to re-read them.
+
 `context_size` remains the backward-compatible input/history budget for models without exact metadata. `context_limits` applies only to an exact listed model ID; discovered models that are not listed use the legacy fallback instead of inheriting Sol's limits. Lethetic re-trims the active conversation immediately when switching to a smaller input budget.
 
 `extra_body` may contain provider extension fields such as `output_config`, but it must be an object and cannot override host-owned request fields: `model`, `messages`, `system`, `max_tokens`, `max_completion_tokens`, `stream`, `stream_options`, `tools`, `tool_choice`, `parallel_tool_calls`, `functions`, `function_call`, `mcp_servers`, `n`, or `thinking`. Lethetic rejects these keys in both the active config and every model-server entry before provider I/O.
@@ -162,6 +196,53 @@ When a provider reports the actual charge (OpenRouter sends `usage.cost` on ever
 Estimates are labelled **EST API-eq**. Structured `pricing` is scoped to exact model IDs. The bundled `gpt-5.6-sol` entry uses the rates effective 2026-08-25 (promotional validity currently documented through 2026-11-21): uncached input `$4.00/M`, cached-read input `$0.40/M`, cache creation/write `$5.00/M`, and output `$20.00/M`. Each provider request above 272,000 input tokens is priced with input ×2 and output ×1.5 before requests are summed. Lethetic preserves provider cache categories, records every tool continuation idempotently, and shows latest logical-turn plus cumulative chat-session estimates. `*` marks incomplete/unpriced usage and `†` marks stale pricing. These are API-equivalent estimates only—not actual OAuth/Codex subscription, credit, or invoice charges.
 
 ---
+
+## Image attachments
+
+Attach images to the next prompt (the model must have vision, e.g. nextcuda with its projector):
+
+- **TUI:** `/image <path>` attaches a file; **Ctrl+V** (or `/paste-image`) attaches the host clipboard image via `wl-paste --type image/png` or `xclip -selection clipboard -t image/png -o` (a terminal cannot deliver image bytes; without either tool a message says so). The status line shows `[image: WxH] attached`.
+- **Browser (WFE):** the composer has an **Attach** button, accepts a pasted image (Ctrl+V) and drag-and-drop, shows a removable thumbnail chip, and uploads via `POST /upload-image` (same origin + session cookie as the WebSocket; 10 MB cap; png/jpeg/webp/gif).
+
+Images are resized (long edge <= 1024), stored as PNG under `.lethetic/images/` and referenced in the message text by `[[lethetic-image:<path>|<w>x<h>]]` (not inline base64 in the transcript). Requests send them as OpenAI `image_url` data URIs. The context estimator counts `ceil(w/32)*ceil(h/32)` tokens per image, and when the history must shrink old images are replaced with `[image omitted]` before any message is dropped.
+
+## Watchers
+
+A watcher streams lethetic's activity to an external command (for example to
+publish progress to a message bus). Watchers are configured in the trusted
+global `~/.config/lethetic/config.yml` only; a project `config.yml` cannot define
+them because a watcher runs a command.
+
+```yaml
+watchers:
+  - name: bus
+    events: [turn_start, turn_end, tool_call, tool_result, error]  # omit for all (also: auto_continue, auto_continue_gave_up, approval_needed, approval_reminder, question, question_reminder, repeat_stopped, step_session)
+    command: ["~/.config/lethetic/watchers/bus.sh"]               # argv, no shell
+    timeout_secs: 10                                               # default 10
+```
+
+Each event is written as one JSON line to the command's stdin, for example
+`{"event":"tool_call","ts":1765000000,"data":{"name":"shell","args":"{\"command\":\"ls\"}"}}`.
+
+| Event | `data` |
+|---|---|
+| `turn_start` | `model` |
+| `turn_end` | `stop_reason`, `completion_tokens`, `prompt_tokens`, `cached_tokens`, `prefix_stable`, `tool_calls`, `secs`, `summary` (first ~200 chars of the reply) |
+| `tool_call` | `name`, `args` (truncated; keys containing token/secret/password/api_key are redacted) |
+| `tool_result` | `name`, `ok`, `bytes` (and a short `excerpt` on error only) |
+| `error` | `message` (truncated) |
+| `auto_continue` | `count`, `max`, `reason` (`unfinished_stop`, `intent_text` or `loop_cut`), `text` (the reply that stopped, ~300 chars): an automatic follow-up was sent |
+| `auto_continue_gave_up` | `count`, `max`, `reason`, `text`: still no tool call after `max` follow-ups; the prompt ends normally |
+| `approval_needed` | `tool`, `command` (in full, not redacted; the arguments for other tools), `rule` (why it was not approved automatically), `waiting_secs` |
+| `approval_reminder` | the same, every `approval_reminder_secs` (default 300; 0 = off) until it is answered |
+| `question`, `question_reminder` | `question`, `waiting_secs` |
+| `repeat_stopped` | `tool`, `command`, `refusals`: the turn was ended because the model kept repeating one call |
+| `step_session` | `step` (verified item), `session_id`, `previous_session_id` |
+
+Delivery never blocks lethetic: each watcher has its own bounded queue and worker
+thread, events are dropped when the queue is full, a command running longer than
+`timeout_secs` is killed, and failures are ignored. Streaming tokens are not
+emitted individually.
 
 ## Python-only Mode
 
@@ -425,7 +506,7 @@ All other model-originated tool names are rejected at dispatch in Python-only mo
 Combined NGram + phrase-frequency watchdog (the default). Only model text/thought output is checked — tool results (compiler errors, stack traces) are excluded to prevent false positives. Block length is not capped by default, because long legitimate reasoning tripped a pure size limit; the **Combined + block limit** mode (Ctrl+P → Loop Detection cycles modes) adds a 10,000-character cap back.
 
 - NGram window: 128 chars, threshold: 4 occurrences
-- Phrase frequency: tracks self-correction phrases (`"Actually,"`, `"Wait,"`, etc.)
+- Phrase frequency: tracks self-correction phrases (`"Actually,"`, `"Wait,"`, etc.); 10 within the last 2,000 characters count as a loop
 - On detection: auto-injects correction prompt; on persistent loop: hands control to user
 
 ### Background tasks
@@ -467,7 +548,7 @@ Each thinking block shows how long the engine thought, each model reply shows ho
 
 ### Several tool calls per turn
 
-`tool_calls: single | sequential` in `config.yml` sets how many tool calls one model turn may carry, and **Ctrl+P → Tool Calls** switches it at runtime. `single` (the default) asks providers for one call; a turn that still carries several is rejected with an explanation to the model. `sequential` asks providers to allow several and runs them one after another, each with its own approval, and asks the model again only when every call has a result. Harness warnings raised mid-batch wait until the batch ends. Stopping mid-batch gives each unrun call a "not run" result. Python-only mode always uses `single`.
+`tool_calls: single | sequential` in `config.yml` sets how many tool calls one model turn may carry, and **Ctrl+P → Tool Calls** switches it at runtime. `sequential` is the default (changed from `single`); `single` asks providers for one call; a turn that still carries several is rejected with an explanation to the model. `sequential` asks providers to allow several and runs them one after another, each with its own approval, and asks the model again only when every call has a result. Harness warnings raised mid-batch wait until the batch ends. Stopping mid-batch gives each unrun call a "not run" result. Python-only mode always uses `single`.
 
 The system prompt states the rule in one line of its tool-call format section: "Call at most one tool per assistant turn" in `single`, or, in `sequential`, that the model may call several independent tools in one turn, which run in order with all results returned together. Custom prompt templates get this line only if they keep the `[TOOL_CALL_FORMAT]` placeholder.
 
@@ -482,7 +563,7 @@ If an `edit`/`replace_text` was already applied earlier in the session and the m
 
 ### Intent-text detection
 
-If the model responds with a short text describing what it's about to do (without calling a tool), lethetic re-prompts: *"You described an action without calling a tool. Call the tool now."*
+If the model responds with a short text describing what it's about to do (without calling a tool), lethetic re-prompts: *"You described an action but did not call a tool. Please call the appropriate tool now."* This works without `auto_continue`; when `auto_continue` applies (see Configuration), its marked `[lethetic auto-continue]` message is used instead. Both share one counter, so at most `auto_continue_max` (default 3) automatic follow-ups are sent in a row.
 
 ### TUI stop-reason status area
 
@@ -589,6 +670,6 @@ cargo test --test test_python_sandbox -- --ignored --nocapture --test-threads=1
 ### Diagnostic tools
 
 ```bash
-# Replay a session's token stream through the parser
+# Replay a session's token stream through the parser (needs `record_tokens: true`)
 cargo run --bin playback -- .lethetic/sessions/<session>/tokens.jsonl
 ```

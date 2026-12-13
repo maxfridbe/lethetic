@@ -188,6 +188,8 @@ pub(crate) async fn run_actor(
     let mut last_times_check = std::time::Instant::now();
     let mut last_times_save = std::time::Instant::now();
     let mut shutdown_announced = false;
+    #[cfg(unix)]
+    let mut agent_rx = lethetic::agentmode::take_receiver();
     let mut shutdown_diagnostic_recorded = false;
     let background = spawn_background_tasks(&context);
 
@@ -206,6 +208,18 @@ pub(crate) async fn run_actor(
     }
 
     loop {
+        let pending = context.app.pending_interaction();
+        if let Some((event, body)) = context.app.interaction_watch.observe(
+            pending.as_ref(),
+            std::time::Instant::now(),
+            context.config.approval_reminder(),
+        ) {
+            lethetic::interaction_watch::announce(event, body);
+        }
+        #[cfg(unix)]
+        if lethetic::agentmode::active() {
+            lethetic::agentmode::observe_state(&crate::agent_commands::snapshot(&context));
+        }
         if let Some(request) = context.remote_control_request.take() {
             wfe_dirty = true;
             handle_remote_control_request(
@@ -268,7 +282,7 @@ pub(crate) async fn run_actor(
             break;
         }
 
-        if context.app.needs_save && last_save.elapsed() >= Duration::from_secs(2) {
+        if context.app.periodic_save_due(last_save) {
             context.app.save_session();
             if let Some(runtime) = wfe_runtime.as_mut() {
                 runtime.record_operational(OperationalEvent::Save(if context.app.needs_save {
@@ -295,6 +309,13 @@ pub(crate) async fn run_actor(
                 .context_manager
                 .set_background_summary(lethetic::background::context_summary());
             context.app.should_redraw = true;
+            wfe_dirty = true;
+        }
+        if context.accepts_new_work()
+            && context.app.is_fully_idle()
+            && let Some(step) = context.app.pending_handoff.take()
+        {
+            crate::step_session::start(&mut context, &step).await;
             wfe_dirty = true;
         }
         if context.accepts_new_work() && context.app.is_fully_idle() {
@@ -424,6 +445,27 @@ pub(crate) async fn run_actor(
                         );
                     }
                 }
+            }
+
+            command = async {
+                #[cfg(unix)]
+                match agent_rx.as_mut() {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending().await,
+                }
+                #[cfg(not(unix))]
+                std::future::pending::<Option<()>>().await
+            } => {
+                #[cfg(unix)]
+                match command {
+                    Some(command) => {
+                        crate::agent_commands::process_agent_command(command, &mut context).await;
+                        wfe_dirty = true;
+                    }
+                    None => agent_rx = None,
+                }
+                #[cfg(not(unix))]
+                let _ = command;
             }
 
             event = receive_wfe_event(&mut wfe_runtime) => {

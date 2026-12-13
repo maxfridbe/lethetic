@@ -1,5 +1,6 @@
 import { SpaApplication } from "./app.js";
 import { classifyBootstrapFragment } from "./safety.js";
+import { loadStoredToken, saveStoredToken } from "./stored-token.js";
 import { BrowserTransport } from "./transport.js";
 
 export function bootstrap(fragment: string): void {
@@ -14,7 +15,12 @@ export function bootstrap(fragment: string): void {
   application.attachTransport(transport);
 
   if (authentication.type === "session") {
-    void transport.authenticateSession();
+    const stored = loadStoredToken();
+    if (stored !== null) {
+      void transport.authenticate(stored);
+    } else {
+      void transport.authenticateSession();
+    }
     return;
   }
   if (authentication.type === "malformed") {
@@ -26,5 +32,6 @@ export function bootstrap(fragment: string): void {
     });
     return;
   }
+  saveStoredToken(authentication.token);
   void transport.authenticate(authentication.token);
 }

@@ -575,9 +575,140 @@ pub struct Config {
     pub extra_body: Option<serde_json::Value>,
     #[serde(default)]
     pub context_mode: Option<crate::context::ContextMode>,
+    /// Event watchers (commands receiving events as JSON on stdin); only honored
+    /// from the trusted global config; see [`crate::watchers`].
+    #[serde(default)]
+    pub watchers: Vec<crate::watchers::WatcherConfig>,
+    /// Start trimming/compacting history once it reaches this percent (10-100,
+    /// default 100) of the context window.
+    #[serde(default)]
+    pub compact_at_percent: Option<u32>,
+    /// When history passes the budget it is compacted once, down to this
+    /// percent of the context window (10-95, default 55), and then left
+    /// untouched until it reaches the budget again.
+    #[serde(default)]
+    pub compact_target_percent: Option<u32>,
+    /// Approve every tool call without asking (trusted global config only;
+    /// a project config cannot enable it). Default false.
+    #[serde(default)]
+    pub auto_approve: bool,
+    /// Extra regexes (matched against shell commands) that still require manual
+    /// approval under `auto_approve`; added to the built-in deny-list.
+    #[serde(default)]
+    pub auto_approve_deny: Vec<String>,
+    /// Record every streamed delta to the session's `tokens.jsonl` (for the
+    /// `playback` diagnostic). Default false: it is buffered, but still costs a
+    /// database write every couple of seconds while streaming.
+    #[serde(default)]
+    pub record_tokens: bool,
+    /// When a turn ends with no tool call while todos are still open and the
+    /// text is empty or only announces the next step, send a short automatic
+    /// "continue" message and ask again. Unset: on with `auto_approve` or
+    /// `--agentmode`, off otherwise. See [`crate::auto_continue`].
+    #[serde(default)]
+    pub auto_continue: Option<bool>,
+    /// Consecutive automatic continuations before giving up (default 3; 0 = off).
+    #[serde(default)]
+    pub auto_continue_max: Option<u32>,
+    /// When a todo item becomes `verified` and more items are open, go on in
+    /// a new session that starts from a short handoff instead of the whole
+    /// history. Default on. See [`crate::step_handoff`].
+    #[serde(default)]
+    pub fresh_session_per_step: Option<bool>,
+    /// Send the model's earlier reasoning back with each request (see
+    /// `ContextManager::replay_thinking`). Default off: measured on qwen4 it
+    /// made replies many times longer and brought no edit sooner.
+    #[serde(default)]
+    pub replay_thinking: Option<bool>,
+    /// A todo item that changes what the user sees on screen is verified only
+    /// by `review_step` with screenshots, never by its check alone, and the
+    /// review starts by itself when the item is completed. Default on.
+    #[serde(default)]
+    pub review_screen_steps: Option<bool>,
+    /// Longest run of a todo item's check command, in seconds (default 1800).
+    #[serde(default)]
+    pub check_timeout_secs: Option<u64>,
+    /// Model for the `review_step` reviewer (default: the session's model).
+    #[serde(default)]
+    pub review_model: Option<String>,
+    /// Model server (its id) of `review_model`; default: the active server.
+    #[serde(default)]
+    pub review_server: Option<String>,
+    /// Seconds between reminders while a tool approval or a question waits
+    /// for an answer (default 300; 0 = no reminders).
+    #[serde(default)]
+    pub approval_reminder_secs: Option<u64>,
+    /// Set on the configuration of a reviewer: read-only tools and the
+    /// reviewer's system prompt. Not a user setting.
+    #[serde(skip)]
+    pub reviewer: bool,
 }
 
 impl Config {
+    /// Whether unfinished stops are continued automatically (see `auto_continue`).
+    pub fn auto_continue_enabled(&self) -> bool {
+        let unattended = self.auto_approve || {
+            #[cfg(all(unix, feature = "native"))]
+            {
+                crate::agentmode::active()
+            }
+            #[cfg(not(all(unix, feature = "native")))]
+            {
+                false
+            }
+        };
+        self.auto_continue.unwrap_or(unattended) && self.auto_continue_limit() > 0
+    }
+
+    /// Consecutive automatic continuations allowed (`auto_continue_max`, default 3).
+    pub fn auto_continue_limit(&self) -> u32 {
+        self.auto_continue_max.unwrap_or(3)
+    }
+
+    /// Whether each verified step is followed by a new session (default on).
+    pub fn fresh_session_per_step(&self) -> bool {
+        self.fresh_session_per_step.unwrap_or(true)
+    }
+
+    pub fn review_screen_steps(&self) -> bool {
+        self.review_screen_steps.unwrap_or(true)
+    }
+
+    /// Whether earlier reasoning goes back to the model. Only Chat Completions
+    /// servers take it this way; the Claude proxy has its own signed replay.
+    pub fn replay_thinking(&self) -> bool {
+        self.active_connection_kind() == ConnectionKind::OpenAiChatCompletions
+            && self.replay_thinking.unwrap_or(false)
+    }
+
+    pub fn check_timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.check_timeout_secs.unwrap_or(1800).max(1))
+    }
+
+    /// Time between approval reminders; `None` when they are switched off.
+    pub fn approval_reminder(&self) -> Option<std::time::Duration> {
+        match self.approval_reminder_secs.unwrap_or(300) {
+            0 => None,
+            secs => Some(std::time::Duration::from_secs(secs)),
+        }
+    }
+
+    /// This configuration for a `review_step` reviewer.
+    pub fn for_reviewer(&self) -> Result<Config, String> {
+        let mut config = self.clone();
+        config.reviewer = true;
+        config.tool_profile = ToolProfile::General;
+        match (&self.review_server, &self.review_model) {
+            (Some(server), model) => {
+                let model = model.clone().unwrap_or_else(|| self.model.clone());
+                config.activate_model(server, &model)?;
+            }
+            (None, Some(model)) => config.activate_current_model(model)?,
+            (None, None) => {}
+        }
+        Ok(config)
+    }
+
     /// Load a config file, overlaying a sibling `config.local.yml` if present.
     /// The local file is for machine-specific secrets (API keys) kept out of git:
     /// mappings merge recursively, `model_servers` entries merge by stable id
@@ -600,7 +731,13 @@ impl Config {
         let mut config: Self =
             serde_yaml::from_value(value).map_err(|e| format!("Invalid config: {}", e))?;
         if !is_trusted_global_config_path(path) {
+            // A watcher runs a command, so repository-controlled configs may not define one.
+            config.watchers.clear();
+            config.auto_approve = false;
             config.restrict_project_python_runtime()?;
+        }
+        for watcher in &config.watchers {
+            watcher.validate()?;
         }
         config.validate()?;
         Ok(config)
@@ -817,10 +954,27 @@ impl Config {
             .filter(|limits| limits.applies_to(&self.model))
     }
 
+    /// History budget: the context window scaled by `compact_at_percent`
+    /// (default 100), so trimming/compaction starts at that fraction of the window.
     pub fn input_token_budget(&self) -> usize {
-        self.active_context_limits()
+        let window = self
+            .active_context_limits()
             .map(|limits| limits.lethetic_input_budget_tokens)
-            .unwrap_or(self.context_size)
+            .unwrap_or(self.context_size);
+        let percent = self.compact_at_percent.unwrap_or(100).clamp(10, 100) as usize;
+        (window / 100 * percent + window % 100 * percent / 100).max(1)
+    }
+
+    /// Low-water mark of history compaction: `compact_target_percent`
+    /// (default 55) of the context window. `ContextManager` keeps it below
+    /// the input budget.
+    pub fn compact_target_tokens(&self) -> usize {
+        let window = self
+            .active_context_limits()
+            .map(|limits| limits.lethetic_input_budget_tokens)
+            .unwrap_or(self.context_size);
+        let percent = self.compact_target_percent.unwrap_or(55).clamp(10, 95) as usize;
+        (window / 100 * percent + window % 100 * percent / 100).max(1)
     }
 
     pub fn request_output_tokens(&self) -> u32 {
@@ -969,7 +1123,13 @@ fn is_trusted_global_config_path(path: &Path) -> bool {
     // Compare the location as supplied rather than canonicalizing it: a
     // repository symlink to the global file is still a project-scoped source,
     // and its sibling config.local.yml remains untrusted.
-    supplied == global
+    // Profiles (config-256k.yml, ...) beside the global file are the user's own.
+    let is_profile = supplied.parent() == global.parent()
+        && supplied
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("config") && n.ends_with(".yml"));
+    supplied == global || is_profile
 }
 
 /// Overlay `overlay` onto `base`: mappings merge recursively, the top-level

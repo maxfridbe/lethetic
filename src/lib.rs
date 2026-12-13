@@ -2,6 +2,10 @@ pub mod accounting;
 #[cfg(feature = "native")]
 pub mod app;
 #[cfg(feature = "native")]
+pub mod auto_approve;
+#[cfg(feature = "native")]
+pub mod auto_continue;
+#[cfg(feature = "native")]
 pub mod background;
 #[path = "tools/calculate/expression.rs"]
 pub mod calculator;
@@ -26,6 +30,10 @@ pub mod headless;
 #[cfg(feature = "native")]
 pub mod headless_session;
 pub mod icons;
+#[cfg(feature = "native")]
+pub mod interaction_watch;
+#[cfg(feature = "native")]
+pub mod images;
 pub mod llm_tokens;
 pub mod loop_detector;
 #[cfg(feature = "native")]
@@ -46,6 +54,8 @@ pub mod python_setup;
 #[cfg(feature = "native")]
 pub mod remote_control;
 #[cfg(feature = "native")]
+pub mod repeat_guard;
+#[cfg(feature = "native")]
 pub mod saved_models;
 #[cfg(target_os = "linux")]
 #[cfg(feature = "native")]
@@ -54,6 +64,10 @@ pub mod session_store;
 pub mod skills;
 #[cfg(feature = "native")]
 pub mod status_summary;
+#[cfg(feature = "native")]
+pub mod step_handoff;
+#[cfg(feature = "native")]
+pub mod step_verify;
 pub mod storage;
 #[cfg(feature = "native")]
 pub mod system_prompt;
@@ -71,5 +85,8 @@ pub mod tools;
 pub mod transport;
 #[cfg(feature = "native")]
 pub mod ui;
+pub mod watchers;
+#[cfg(all(unix, feature = "native"))]
+pub mod agentmode;
 #[cfg(feature = "native")]
 pub mod wfe;

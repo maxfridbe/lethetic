@@ -17,6 +17,79 @@ impl App {
             && self.approval_policy_fingerprint.as_deref() == Some(fingerprint.as_str())
     }
 
+    /// True when `tool_call` may run without asking: a session "Always Allow", or
+    /// `auto_approve` unless the call matches the safety deny-list.
+    pub fn tool_call_auto_approved(&self, tool_call: &ToolCall) -> bool {
+        // These wait for a human/controller answer; approving them would run
+        // them with no answer (the model then proceeds as if confirmed).
+        if matches!(
+            tool_call.function.name.as_str(),
+            "ask_the_user" | "restate_task"
+        ) {
+            return false;
+        }
+        if self.approval_matches_current_policy() {
+            return true;
+        }
+        if !self.config.auto_approve {
+            return false;
+        }
+        let cwd = std::env::current_dir()
+            .map(|path| path.display().to_string())
+            .unwrap_or_default();
+        crate::auto_approve::needs_manual_approval(
+            &tool_call.function.name,
+            &tool_call.function.arguments,
+            &cwd,
+            &self.config.auto_approve_deny,
+        )
+        .is_none()
+    }
+
+    /// What lethetic waits for a person to answer, with the full command and
+    /// the rule that asked for approval.
+    pub fn pending_interaction(&self) -> Option<crate::interaction_watch::Pending> {
+        use crate::interaction_watch::Pending;
+        let call = self.pending_tool_call.as_ref()?;
+        let arguments = &call.function.arguments;
+        if self.is_asking_user {
+            let question = if call.function.name == "restate_task" {
+                crate::tools::restate_task::format(arguments)
+            } else {
+                arguments["question"].as_str().unwrap_or("").to_string()
+            };
+            return Some(Pending::Question {
+                call_id: call.id.clone(),
+                question,
+            });
+        }
+        self.show_approval_prompt.then(|| Pending::Approval {
+            call_id: call.id.clone(),
+            tool: call.function.name.clone(),
+            command: arguments["command"]
+                .as_str()
+                .map_or_else(|| arguments.to_string(), str::to_string),
+            rule: self.approval_rule(call),
+        })
+    }
+
+    /// Why `tool_call` is not approved automatically.
+    pub fn approval_rule(&self, tool_call: &ToolCall) -> String {
+        if !self.config.auto_approve {
+            return "auto_approve is off".to_string();
+        }
+        let cwd = std::env::current_dir()
+            .map(|path| path.display().to_string())
+            .unwrap_or_default();
+        crate::auto_approve::needs_manual_approval(
+            &tool_call.function.name,
+            &tool_call.function.arguments,
+            &cwd,
+            &self.config.auto_approve_deny,
+        )
+        .unwrap_or_else(|| "the approval policy changed".to_string())
+    }
+
     pub fn clear_tool_approval(&mut self) {
         self.shell_approval_mode = ApprovalMode::None;
         self.approval_policy_fingerprint = None;
@@ -188,6 +261,13 @@ fn begin_tool_call(
         &tool_call.function.name,
     ) {
         reject_disallowed_tool(app, &tool_call, &error, &tx);
+        return AppEventOutcome::Continue;
+    }
+    if let Some(refusal) = app
+        .repeat_guard
+        .refuse(&tool_call.function.name, &tool_call.function.arguments)
+    {
+        refuse_repeated_call(app, &tool_call, refusal, &tx);
         return AppEventOutcome::Continue;
     }
     dispatch_tool_call_outcome(app, &tool_call, &description)
@@ -459,6 +539,57 @@ fn reject_disallowed_tool(
     send_tool_result(app, tool_call, result, tx);
 }
 
+/// Answers a pointless repeat without running it; ends the turn when the model
+/// does not stop trying.
+fn refuse_repeated_call(
+    app: &mut App,
+    tool_call: &ToolCall,
+    refusal: crate::repeat_guard::Refusal,
+    tx: &mpsc::UnboundedSender<StreamEvent>,
+) {
+    app.tool_call_dispatched = true;
+    if !refusal.stop {
+        app.is_processing = true;
+        app.stop_reason = format!("⚠ Repeated call not run: {}", tool_call.function.name);
+        // Not recorded as a run: the guard is only told about real results.
+        app.repeat_refused = true;
+        send_tool_result(app, tool_call, refusal.message, tx);
+        return;
+    }
+    app.pending_tool_call = None;
+    app.context_manager.add_tool_message_with_status(
+        tool_call.id.clone(),
+        &tool_call.function.name,
+        &refusal.message,
+        true,
+    );
+    let detail = tool_call.function.arguments["command"]
+        .as_str()
+        .map_or_else(|| tool_call.function.arguments.to_string(), str::to_string);
+    crate::interaction_watch::announce(
+        "repeat_stopped",
+        serde_json::json!({"tool": tool_call.function.name, "command": detail,
+                           "refusals": crate::repeat_guard::REFUSAL_LIMIT}),
+    );
+    app.is_processing = false;
+    app.settle_logical_turn();
+    app.stop_reason = format!(
+        "⚠ Stopped: the model keeps repeating the same {} call",
+        tool_call.function.name
+    );
+    app.add_segment(
+        format!(
+            "\n{} [STOPPED] The same `{}` call was refused {} times because its result does not change. Tell the model what to do differently.\n",
+            icons::WARNING,
+            tool_call.function.name,
+            crate::repeat_guard::REFUSAL_LIMIT
+        ),
+        BlockType::ToolError,
+    );
+    app.save_session();
+    app.should_redraw = true;
+}
+
 fn send_tool_result(
     app: &App,
     tool_call: &ToolCall,
@@ -480,24 +611,31 @@ fn dispatch_tool_call_outcome(
     tool_call: &ToolCall,
     description: &str,
 ) -> AppEventOutcome {
-    if tool_call.function.name == "ask_the_user" {
+    if tool_call.function.name == "ask_the_user" || tool_call.function.name == "restate_task" {
         app.is_asking_user = true;
         app.is_processing = false;
-        let question = tool_call.function.arguments["question"]
-            .as_str()
-            .unwrap_or("…");
+        let restated = crate::tools::restate_task::format(&tool_call.function.arguments);
+        let question = if tool_call.function.name == "restate_task" {
+            restated.as_str()
+        } else {
+            tool_call.function.arguments["question"]
+                .as_str()
+                .unwrap_or("…")
+        };
         let q_short = truncate_chars_with_ellipsis(question, 60, 57);
         app.stop_reason = format!("⏸ Waiting for your answer: {}", q_short);
         return AppEventOutcome::Continue;
     }
-    if app.approval_matches_current_policy() {
-        return AppEventOutcome::ToolApproved(true, true);
+    if app.tool_call_auto_approved(tool_call) {
+        return AppEventOutcome::ToolApproved(true, false);
     }
     app.show_approval_prompt = true;
     app.is_processing = false;
     app.stop_reason = format!(
-        "⏸ Awaiting approval: {} — {}",
-        tool_call.function.name, description
+        "⏸ Awaiting approval: {} — {} ({})",
+        tool_call.function.name,
+        description,
+        app.approval_rule(tool_call)
     );
     AppEventOutcome::Continue
 }

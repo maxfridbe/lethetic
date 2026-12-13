@@ -249,6 +249,7 @@ pub struct PreparedLlmRequest {
     transcript_prefix: Vec<crate::context::Message>,
     raw_prompt: String,
     estimated_context_tokens: usize,
+    fingerprint: crate::context::RequestFingerprint,
     request: transport::PreparedAgentRequest,
 }
 
@@ -291,7 +292,39 @@ fn prepare_llm_request_with_start(
         transcript_prefix,
         raw_prompt: context_manager.get_raw_prompt(),
         estimated_context_tokens: api_context.estimated_tokens(),
+        fingerprint: crate::context::RequestFingerprint::of(api_context.messages()),
         request,
+    })
+}
+
+/// One line of the per-session `cache.jsonl`: what the server reported it
+/// reused for this request, next to whether lethetic kept the prefix stable.
+/// `cached_tokens` is null when the server does not report it.
+fn cache_log_line(
+    request_id: &str,
+    estimated_tokens: usize,
+    prompt_tokens: Option<u32>,
+    usage: Option<&crate::accounting::Usage>,
+    prefix: &crate::context::PrefixReport,
+) -> serde_json::Value {
+    let prompt = usage
+        .and_then(|usage| usage.total_input_tokens)
+        .or(prompt_tokens.map(u64::from));
+    let cached = usage
+        .map(|usage| usage.cache_read_input_tokens)
+        .filter(|cached| *cached > 0);
+    serde_json::json!({
+        "ts": chrono::Local::now().to_rfc3339(),
+        "request_id": request_id,
+        "prompt_tokens": prompt,
+        "cached_tokens": cached,
+        "estimated_tokens": estimated_tokens,
+        "messages": prefix.messages,
+        "previous_history": prefix.previous_history,
+        "common_prefix": prefix.common_prefix,
+        "prefix_stable": prefix.prefix_stable,
+        "first_changed": prefix.first_changed,
+        "prefix_hash": prefix.prefix_hash,
     })
 }
 
@@ -649,6 +682,7 @@ fn trigger_llm_request_with_surface_and_prepared_start_impl(
         transcript_prefix,
         raw_prompt,
         estimated_context_tokens: ctx_len,
+        fingerprint,
         request: prepared_request,
         ..
     } = prepared;
@@ -660,11 +694,13 @@ fn trigger_llm_request_with_surface_and_prepared_start_impl(
     let log_tx = tx.clone();
     let server_url = config.server_url.clone();
     let prefix = session_dir.unwrap_or_else(|| ".lethetic/".to_string());
+    let prefix_report = crate::context::record_request_prefix(&prefix, fingerprint);
 
     let _ = crate::app::write_session_file(&prefix, "last_raw_prompt.txt", raw_prompt.as_bytes());
     let _ =
         crate::app::write_session_file(&prefix, "last_request.json", prepared_request.body_bytes());
-    let _ = crate::app::write_session_file(&prefix, "tokens.jsonl", b"");
+    let mut tokens = token_log::TokenRecorder::new(&prefix, config.record_tokens);
+    tokens.start();
     let stream_request_id = request_id.clone();
 
     if !start_was_prepared && let Some(hook) = &request_started_hook {
@@ -680,12 +716,6 @@ fn trigger_llm_request_with_surface_and_prepared_start_impl(
             "CALL_START|{server_url}|{ctx_len}"
         )));
         let request_start = std::time::Instant::now();
-        let append_token = |prefix: &str, value: serde_json::Value| {
-            if let Ok(mut line) = serde_json::to_vec(&value) {
-                line.push(b'\n');
-                let _ = crate::app::append_session_file(prefix, "tokens.jsonl", &line);
-            }
-        };
 
         let stream_start = tokio::select! {
             biased;
@@ -867,26 +897,19 @@ fn trigger_llm_request_with_surface_and_prepared_start_impl(
                     if !emitted_think_open {
                         emitted_think_open = true;
                         assembled_content.push_str("<think>\n");
-                        append_token(
-                            &prefix,
-                            serde_json::json!({"c": "<think>\n", "t": elapsed, "kind": "synthetic"}),
-                        );
+                        tokens.record(|| serde_json::json!({"c": "<think>\n", "t": elapsed, "kind": "synthetic"}));
                         let _ = log_tx.send(StreamEvent::Chunk("<think>\n".to_string()));
                     }
                     if let Some(separator) =
                         reasoning_segment_separator(&mut last_reasoning_segment, segment_index)
                     {
                         assembled_content.push_str(separator);
-                        append_token(
-                            &prefix,
-                            serde_json::json!({"c": separator, "t": elapsed, "kind": "synthetic"}),
-                        );
+                        tokens.record(|| serde_json::json!({"c": separator, "t": elapsed, "kind": "synthetic"}));
                         let _ = log_tx.send(StreamEvent::Chunk(separator.to_string()));
                     }
                     assembled_content.push_str(&text);
-                    append_token(
-                        &prefix,
-                        serde_json::json!({"c": text, "t": elapsed, "kind": "reasoning"}),
+                    tokens.record(
+                        || serde_json::json!({"c": text, "t": elapsed, "kind": "reasoning"}),
                     );
                     let _ = log_tx.send(StreamEvent::Chunk(text));
                 }
@@ -896,19 +919,13 @@ fn trigger_llm_request_with_surface_and_prepared_start_impl(
                         if emitted_think_open {
                             let elapsed = request_start.elapsed().as_millis();
                             assembled_content.push_str("</think>\n");
-                            append_token(
-                                &prefix,
-                                serde_json::json!({"c": "</think>\n", "t": elapsed, "kind": "synthetic"}),
-                            );
+                            tokens.record(|| serde_json::json!({"c": "</think>\n", "t": elapsed, "kind": "synthetic"}));
                             let _ = log_tx.send(StreamEvent::Chunk("</think>\n".to_string()));
                         }
                     }
                     let elapsed = request_start.elapsed().as_millis();
                     assembled_content.push_str(&text);
-                    append_token(
-                        &prefix,
-                        serde_json::json!({"c": text, "t": elapsed, "kind": "text"}),
-                    );
+                    tokens.record(|| serde_json::json!({"c": text, "t": elapsed, "kind": "text"}));
                     let _ = log_tx.send(StreamEvent::Chunk(text));
                 }
                 transport::StreamEvent::ToolCallStart { name, .. } => {
@@ -922,10 +939,7 @@ fn trigger_llm_request_with_surface_and_prepared_start_impl(
                         in_thought_mode = false;
                         let elapsed = request_start.elapsed().as_millis();
                         assembled_content.push_str("</think>\n");
-                        append_token(
-                            &prefix,
-                            serde_json::json!({"c": "</think>\n", "t": elapsed, "kind": "synthetic"}),
-                        );
+                        tokens.record(|| serde_json::json!({"c": "</think>\n", "t": elapsed, "kind": "synthetic"}));
                         let _ = log_tx.send(StreamEvent::Chunk("</think>\n".to_string()));
                     }
                     pending_tool_calls.extend(calls.into_iter().map(|call| {
@@ -935,16 +949,15 @@ fn trigger_llm_request_with_surface_and_prepared_start_impl(
                             &call.id,
                             &call.arguments,
                         );
-                        append_token(
-                            &prefix,
+                        tokens.record(|| {
                             serde_json::json!({
                                 "c": "",
                                 "t": request_start.elapsed().as_millis(),
                                 "kind": "tool",
                                 "name": call.name,
                                 "id": effective_id
-                            }),
-                        );
+                            })
+                        });
                         ToolCall {
                             id: effective_id,
                             provider_id,
@@ -960,14 +973,13 @@ fn trigger_llm_request_with_surface_and_prepared_start_impl(
                 }
                 transport::StreamEvent::UsageUpdate(usage) => {
                     latest_usage = Some(usage);
-                    append_token(
-                        &prefix,
+                    tokens.record(|| {
                         serde_json::json!({
                             "t": request_start.elapsed().as_millis(),
                             "kind": "usage",
                             "usage": usage
-                        }),
-                    );
+                        })
+                    });
                     let _ = log_tx.send(StreamEvent::UsageUpdate {
                         request_id: stream_request_id.clone(),
                         usage,
@@ -985,18 +997,29 @@ fn trigger_llm_request_with_surface_and_prepared_start_impl(
                     if in_thought_mode && emitted_think_open {
                         let elapsed = request_start.elapsed().as_millis();
                         assembled_content.push_str("</think>\n");
-                        append_token(
-                            &prefix,
-                            serde_json::json!({"c": "</think>\n", "t": elapsed, "kind": "synthetic"}),
-                        );
+                        tokens.record(|| serde_json::json!({"c": "</think>\n", "t": elapsed, "kind": "synthetic"}));
                         let _ = log_tx.send(StreamEvent::Chunk("</think>\n".to_string()));
                     }
+                    // The stream is over: one batched write, complete before Done.
+                    tokens.finish().await;
                     let usage = usage.or(latest_usage).or_else(|| {
                         crate::accounting::Usage::from_legacy_counts(
                             prompt_tokens.map(u64::from),
                             completion_tokens.map(u64::from),
                         )
                     });
+                    let cache_line = cache_log_line(
+                        &stream_request_id,
+                        ctx_len,
+                        prompt_tokens,
+                        usage.as_ref(),
+                        &prefix_report,
+                    );
+                    if let Ok(mut line) = serde_json::to_vec(&cache_line) {
+                        line.push(b'\n');
+                        let _ = crate::app::append_session_file(&prefix, "cache.jsonl", &line);
+                    }
+                    let _ = log_tx.send(StreamEvent::DebugLog(format!("CACHE|{cache_line}")));
                     let accounting = request_accounting(&config, &stream_request_id, usage, true);
                     let assistant_provider_content = pending_provider_content
                         .clone()
@@ -1450,3 +1473,4 @@ pub async fn compact_llm_streaming(
 
 #[cfg(test)]
 mod tests;
+mod token_log;

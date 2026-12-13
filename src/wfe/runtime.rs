@@ -970,8 +970,8 @@ fn project_with_state(app: &App, state: &PresentationState) -> WebAppSnapshot {
         let approval_id = state.approval_id.clone()?;
         let description = call.function.arguments["description"]
             .as_str()
-            .unwrap_or("Review tool execution")
-            .to_string();
+            .unwrap_or("Review tool execution");
+        let description = format!("{description} (asked because: {})", app.approval_rule(call));
         let preview =
             super::presentation::approval_preview(&call.function.name, &call.function.arguments);
         Some(PendingApprovalView {

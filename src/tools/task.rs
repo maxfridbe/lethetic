@@ -124,9 +124,9 @@ pub(super) async fn execute_classified_with_hook(
 }
 
 #[derive(Clone, Copy)]
-struct SubagentTimeouts {
-    execution: std::time::Duration,
-    containment: std::time::Duration,
+pub(super) struct SubagentTimeouts {
+    pub(super) execution: std::time::Duration,
+    pub(super) containment: std::time::Duration,
 }
 
 impl Default for SubagentTimeouts {
@@ -138,9 +138,9 @@ impl Default for SubagentTimeouts {
     }
 }
 
-struct SubagentExecution {
-    output: String,
-    is_error: bool,
+pub(super) struct SubagentExecution {
+    pub(super) output: String,
+    pub(super) is_error: bool,
 }
 
 impl SubagentExecution {
@@ -169,7 +169,7 @@ fn classify_finished_subagent(result: Result<headless::AgentRun, String>) -> Sub
     }
 }
 
-async fn execute_with_hook_and_timeouts(
+pub(super) async fn execute_with_hook_and_timeouts(
     prompt: &str,
     cancellation_token: CancellationToken,
     tx: mpsc::UnboundedSender<StreamEvent>,
@@ -215,11 +215,13 @@ async fn execute_with_hook_and_timeouts(
                     "Sub-agent cancellation did not settle within 30 seconds.".to_string()
                 }
                 (AgentOutcome::TimedOut, Ok(_)) => {
-                    "Sub-agent timed out after 5 minutes.".to_string()
+                    format!("Sub-agent timed out after {} s.", timeouts.execution.as_secs())
                 }
                 (AgentOutcome::TimedOut, Err(_)) => {
-                    "Sub-agent timed out after 5 minutes and cancellation did not settle within 30 seconds."
-                        .to_string()
+                    format!(
+                        "Sub-agent timed out after {} s and cancellation did not settle within 30 seconds.",
+                        timeouts.execution.as_secs()
+                    )
                 }
                 (AgentOutcome::Finished(_), _) => unreachable!("finished outcome handled above"),
             };

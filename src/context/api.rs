@@ -10,6 +10,116 @@ pub struct PreparedApiContext {
     estimated_tokens: usize,
 }
 
+/// Fingerprint of one request's messages, for watching prompt-cache reuse.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RequestFingerprint {
+    /// One hash per message, in order.
+    pub message_hashes: Vec<u64>,
+    /// Whether the last message is the trailing working context, which is
+    /// expected to change from one request to the next.
+    pub working_tail: bool,
+}
+
+/// How a request's prefix compares with the previous request of the same
+/// session: the server reuses its cache only for an exact token prefix, so
+/// every message of the previous request (bar its working-context tail)
+/// should reappear unchanged.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct PrefixReport {
+    pub messages: usize,
+    /// Messages of the previous request, without its working-context tail.
+    pub previous_history: usize,
+    /// Leading messages identical to the previous request.
+    pub common_prefix: usize,
+    /// `common_prefix` covers the whole previous history (true for the first request).
+    pub prefix_stable: bool,
+    /// First message that differs when the prefix is not stable.
+    pub first_changed: Option<usize>,
+    /// Hash of this request's first `previous_history` messages.
+    pub prefix_hash: String,
+}
+
+struct DebugHasher(std::collections::hash_map::DefaultHasher);
+
+impl std::fmt::Write for DebugHasher {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        std::hash::Hasher::write(&mut self.0, text.as_bytes());
+        Ok(())
+    }
+}
+
+fn message_hash(message: &Message) -> u64 {
+    use std::fmt::Write as _;
+    let mut hasher = DebugHasher(std::collections::hash_map::DefaultHasher::new());
+    let _ = write!(hasher, "{message:?}");
+    std::hash::Hasher::finish(&hasher.0)
+}
+
+impl RequestFingerprint {
+    pub fn of(messages: &[Message]) -> Self {
+        Self {
+            message_hashes: messages.iter().map(message_hash).collect(),
+            working_tail: messages
+                .last()
+                .is_some_and(|last| last.content.text().starts_with(WORKING_CONTEXT_HEADER)),
+        }
+    }
+
+    fn history_len(&self) -> usize {
+        self.message_hashes.len() - usize::from(self.working_tail)
+    }
+
+    /// Compare with the previous request's fingerprint.
+    pub fn compare(&self, previous: Option<&RequestFingerprint>) -> PrefixReport {
+        let previous_history = previous.map_or(0, RequestFingerprint::history_len);
+        let common_prefix = previous.map_or(0, |previous| {
+            previous
+                .message_hashes
+                .iter()
+                .zip(&self.message_hashes)
+                .take_while(|(a, b)| a == b)
+                .count()
+        });
+        let prefix_stable = common_prefix >= previous_history;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for hash in self.message_hashes.iter().take(previous_history) {
+            std::hash::Hasher::write_u64(&mut hasher, *hash);
+        }
+        PrefixReport {
+            messages: self.message_hashes.len(),
+            previous_history,
+            common_prefix,
+            prefix_stable,
+            first_changed: (!prefix_stable).then_some(common_prefix),
+            prefix_hash: format!("{:016x}", std::hash::Hasher::finish(&hasher)),
+        }
+    }
+}
+
+static PREVIOUS_REQUESTS: std::sync::Mutex<
+    Option<std::collections::HashMap<String, RequestFingerprint>>,
+> = std::sync::Mutex::new(None);
+static LAST_PREFIX_REPORT: std::sync::Mutex<Option<PrefixReport>> = std::sync::Mutex::new(None);
+
+/// Record a request about to be sent for `session` and report how its prefix
+/// compares with that session's previous request.
+pub fn record_request_prefix(session: &str, fingerprint: RequestFingerprint) -> PrefixReport {
+    let mut previous = PREVIOUS_REQUESTS.lock().unwrap_or_else(|poison| poison.into_inner());
+    let map = previous.get_or_insert_with(Default::default);
+    let report = fingerprint.compare(map.get(session));
+    map.insert(session.to_string(), fingerprint);
+    *LAST_PREFIX_REPORT.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(report.clone());
+    report
+}
+
+/// The report of the most recently recorded request, if any.
+pub fn last_prefix_report() -> Option<PrefixReport> {
+    LAST_PREFIX_REPORT
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .clone()
+}
+
 impl PreparedApiContext {
     pub fn messages(&self) -> &[Message] {
         &self.messages
@@ -23,6 +133,9 @@ impl PreparedApiContext {
         self.messages
     }
 }
+
+/// Prefix of a mid-conversation system note sent as a user message.
+pub(crate) const SYSTEM_NOTE_PREFIX: &str = "[System note] ";
 
 #[derive(Default)]
 struct Projection {
@@ -154,16 +267,24 @@ pub enum FileRead {
     NonUtf8,
 }
 
-/// Tool results older than the most recent `FULL_TOOL_RESULTS` are shortened
-/// to their first and last lines in the request (the session keeps them in
-/// full). Tool output was ~87% of long sessions' context.
-const FULL_TOOL_RESULTS: usize = 6;
+/// When history is compacted (see `ContextManager::compact`), tool results
+/// older than the most recent `FULL_TOOL_RESULTS` are shortened to their first
+/// and last lines in the stored transcript, once. They used to be shortened in
+/// every request by a sliding window, which rewrote a different old message
+/// each turn and made the server re-read the conversation from there.
+pub(super) const FULL_TOOL_RESULTS: usize = 6;
 const SHORTENED_HEAD_LINES: usize = 20;
 const SHORTENED_TAIL_LINES: usize = 20;
 /// Outputs with few but very long lines are also cut by characters.
 const SHORTENED_MAX_CHARS: usize = 4_000;
 
+/// Marker present in every shortened output; shortening is never applied twice.
+const SHORTENED_MARKER: &str = "omitted from this older tool output";
+
 fn shorten_tool_output(text: &str) -> Option<String> {
+    if text.contains(SHORTENED_MARKER) {
+        return None;
+    }
     let lines: Vec<&str> = text.lines().collect();
     if lines.len() > SHORTENED_HEAD_LINES + SHORTENED_TAIL_LINES + 5 {
         let omitted = lines.len() - SHORTENED_HEAD_LINES - SHORTENED_TAIL_LINES;
@@ -194,21 +315,22 @@ fn floor_char_boundary(text: &str, mut index: usize) -> usize {
     index
 }
 
-fn shorten_old_tool_results(conversation: &mut [Message]) {
-    let tool_indices: Vec<usize> = conversation
-        .iter()
-        .enumerate()
-        .filter(|(_, message)| message.role == Role::Tool)
-        .map(|(index, _)| index)
-        .collect();
-    let keep_from = tool_indices.len().saturating_sub(FULL_TOOL_RESULTS);
-    for &index in &tool_indices[..keep_from] {
-        if let Content::Text(text) = &conversation[index].content
-            && let Some(shortened) = shorten_tool_output(text)
-        {
-            conversation[index].content = Content::Text(shortened);
-        }
+/// Shorten the result inside a stored tool message (its envelope and call id
+/// stay intact). `None` when it is short, already shortened, or unparseable.
+pub(super) fn shorten_stored_tool_result(content: &str) -> Option<String> {
+    const RESULT_PREFIX: &str = "result:<|'|>";
+    const ID_SEPARATOR: &str = "<|'|>,tool_call_id:<|'|>";
+    let result_start = content.find(RESULT_PREFIX)? + RESULT_PREFIX.len();
+    let separator = content.rfind(ID_SEPARATOR)?;
+    if separator < result_start {
+        return None;
     }
+    let shortened = shorten_tool_output(&content[result_start..separator])?;
+    Some(format!(
+        "{}{shortened}{}",
+        &content[..result_start],
+        &content[separator..]
+    ))
 }
 
 pub(super) fn prepare(
@@ -231,7 +353,6 @@ pub(super) fn prepare(
         *root = root.trim_end().to_string();
         projection.final_guidance = Some(guidance.to_string());
     }
-    shorten_old_tool_results(&mut projection.conversation);
     let base_messages = assemble_messages(ctx.mode, &projection, &FileSections::default());
     let mut base_estimate = estimate_api_messages(&base_messages);
     trim_projected_conversation(
@@ -245,7 +366,9 @@ pub(super) fn prepare(
         / 100;
     let available = ctx.max_tokens.saturating_sub(base_estimate);
     let file_tokens = file_ceiling.min(available);
-    let file_byte_budget = file_tokens.saturating_mul(CHARS_PER_TOKEN);
+    let file_byte_budget = file_tokens
+        .saturating_mul(CHARS_PER_TOKEN)
+        .min(WORKING_FILES_MAX_BYTES);
     let mut files = prepare_files(ctx, file_byte_budget, read_file);
     files.todos = ctx.todo_summary.clone();
     files.background = ctx.background_summary.clone();
@@ -353,14 +476,32 @@ fn project_messages(ctx: &ContextManager) -> Projection {
     let mut history_system = Vec::new();
     let mut conversation = Vec::new();
     let mut call_ids = UniqueCallIds::default();
-    for message in &ctx.messages {
+    // A working-directory change recorded mid-conversation is sent where it
+    // happened, as user notes, instead of being folded
+    // into the system message: changing the first message would make the
+    // server re-read the whole conversation. They wait until the current
+    // tool batch has all its results, so a call and its result stay adjacent.
+    let mut pending_notes: Vec<String> = Vec::new();
+    let flush_notes = |pending: &mut Vec<String>, conversation: &mut Vec<Message>| {
+        for note in pending.drain(..) {
+            conversation.push(Message::user(format!("{SYSTEM_NOTE_PREFIX}{note}")));
+        }
+    };
+    let thinking_from = ctx.thinking_sent_from();
+    for (index, message) in ctx.messages.iter().enumerate() {
+        if matches!(message.role.as_str(), "user" | "assistant") {
+            flush_notes(&mut pending_notes, &mut conversation);
+        }
         match message.role.as_str() {
-            "system" => {
-                if !message.content.is_empty() {
-                    history_system.push(message.content.clone());
-                }
+            "system" if message.content.is_empty() => {}
+            "system"
+                if !conversation.is_empty()
+                    && message.content.starts_with(super::CWD_NOTE_PREFIX) =>
+            {
+                pending_notes.push(message.content.clone())
             }
-            "user" => conversation.push(Message::user(message.content.clone())),
+            "system" => history_system.push(message.content.clone()),
+            "user" => conversation.push(user_message(&message.content, &ctx.cwd)),
             "assistant"
                 if message.tool_calls.as_deref().unwrap_or_default().is_empty()
                     && ctx.strip_thinking(&message.content).trim().is_empty() =>
@@ -397,11 +538,18 @@ fn project_messages(ctx: &ContextManager) -> Projection {
                         block["id"] = call.id.clone().into();
                     }
                 }
-                conversation.push(Message::assistant_with_tools(
+                let mut sent = Message::assistant_with_tools(
                     ctx.strip_thinking(&message.content),
                     calls,
                     provider_content,
-                ));
+                );
+                if index >= thinking_from
+                    && !ctx.was_cut_off(index)
+                    && sent.provider_content.is_none()
+                {
+                    sent.thinking = super::thinking_of(&message.content);
+                }
+                conversation.push(sent);
             }
             "tool" => {
                 let (tool_call_id, result) = ContextManager::extract_tool_result_fields(
@@ -431,6 +579,7 @@ fn project_messages(ctx: &ContextManager) -> Projection {
             _ => {}
         }
     }
+    flush_notes(&mut pending_notes, &mut conversation);
 
     Projection {
         root_system,
@@ -440,10 +589,22 @@ fn project_messages(ctx: &ContextManager) -> Projection {
     }
 }
 
-/// Build the request. The system message holds only the stable prompt, so the
-/// server can reuse its processed prefix across turns; cached files and the
-/// todo list, which change as the model works, ride on the latest user
-/// message instead. Without a user message they fall back to the system one.
+/// Most bytes of cached files repeated in the working context. That message is
+/// the last one of every request and is never in the server's prompt cache: a
+/// 2,900-line file there cost 33K tokens (21 s) per request and buried the
+/// newest tool result, so the model kept restarting the same step.
+pub(crate) const WORKING_FILES_MAX_BYTES: usize = 16 * 1024;
+
+/// Opening line of the trailing working-context message.
+pub(crate) const WORKING_CONTEXT_HEADER: &str = "<working_context>\nRefreshed for every request (cached files, todo list, background tasks); not a new instruction.";
+const WORKING_CONTEXT_FOOTER: &str = "</working_context>";
+
+/// Build the request. Everything already sent stays byte-identical from one
+/// request to the next, so the server can reuse its processed prefix: the
+/// system message holds only the stable prompt, and the parts that change as
+/// the model works (cached files, the todo list, background tasks) ride in one
+/// extra user message after the last real one. Only that tail differs between
+/// requests. Without any conversation they fall back to the system message.
 fn assemble_messages(
     mode: ContextMode,
     projection: &Projection,
@@ -480,23 +641,12 @@ fn assemble_messages(
     system.extend(projection.history_system.iter().cloned());
 
     let mut conversation = projection.conversation.clone();
-    let latest_user = conversation
-        .iter()
-        .rposition(|message| message.role == Role::User);
-    match latest_user {
-        Some(index) if !working.is_empty() => {
-            let block = working.join("\n\n");
-            let message = &mut conversation[index];
-            message.content = match &message.content {
-                Content::Text(text) => Content::Text(format!("{block}\n\n{text}")),
-                Content::Parts(parts) => {
-                    let mut with_block = vec![ContentPart::Text(block)];
-                    with_block.extend(parts.iter().cloned());
-                    Content::Parts(with_block)
-                }
-            };
+    if !working.is_empty() {
+        if conversation.is_empty() {
+            system.extend(working);
+        } else {
+            conversation.push(Message::user(working_context_message(&working)));
         }
-        _ => system.extend(working),
     }
 
     if let Some(guidance) = &projection.final_guidance {
@@ -508,6 +658,13 @@ fn assemble_messages(
     }
     messages.extend(conversation);
     messages
+}
+
+fn working_context_message(parts: &[String]) -> String {
+    format!(
+        "{WORKING_CONTEXT_HEADER}\n\n{}\n{WORKING_CONTEXT_FOOTER}",
+        parts.join("\n\n")
+    )
 }
 
 fn prepare_files(
@@ -624,7 +781,7 @@ fn render_file_entry(mode: ContextMode, path: &str, read: FileRead) -> String {
 
 fn omission_reason(read: FileRead) -> &'static str {
     match read {
-        FileRead::TooLarge => "it does not fit the file context budget",
+        FileRead::TooLarge => "too large to repeat here; read the lines you need with read_file_lines",
         FileRead::Unavailable => "it is unavailable on disk",
         FileRead::Changed => "it changed while a bounded snapshot was read",
         FileRead::NonUtf8 => "it is not valid UTF-8",
@@ -671,7 +828,8 @@ fn estimate_api_message(message: &Message) -> usize {
                 }
             })
         }),
-    };
+    }
+    .saturating_add(message.thinking.as_deref().map_or(0, str::len));
     let tool_bytes = message.tool_calls.iter().fold(0_usize, |total, call| {
         let argument_bytes = serde_json::to_vec(&call.arguments)
             .map(|encoded| encoded.len())
@@ -702,4 +860,21 @@ fn estimate_api_message(message: &Message) -> usize {
         portable_bytes
     };
     estimate_byte_len_tokens(selected_bytes)
+}
+
+/// A user message; image markers become `image_url` content parts.
+fn user_message(content: &str, cwd: &str) -> Message {
+    #[cfg(feature = "native")]
+    {
+        if content.contains("[[lethetic-image:") {
+            let (text, images) = crate::images::split_for_request(content, std::path::Path::new(cwd));
+            if !images.is_empty() {
+                return Message::user_with_pngs(text, &images);
+            }
+            return Message::user(text);
+        }
+    }
+    #[cfg(not(feature = "native"))]
+    let _ = cwd;
+    Message::user(content.to_string())
 }

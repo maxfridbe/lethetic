@@ -1,0 +1,2 @@
+stats.py has bugs in average() and median(); the visible tests only cover average(). Fix both functions so
+they are correct for all inputs, and run `python3 -m unittest -q` in the project directory.

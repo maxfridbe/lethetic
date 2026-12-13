@@ -1522,6 +1522,150 @@ async fn premature_eof_emits_finished_then_error_only() {
     );
 }
 
+/// Streams `deltas` reasoning + text deltas from a local SSE server through the
+/// real provider path and returns (elapsed, assembled chunks, session dir).
+async fn stream_synthetic_deltas(
+    deltas: usize,
+    record_tokens: bool,
+) -> (std::time::Duration, String, tempfile::TempDir) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        read_http_request(&mut socket).await;
+        let mut body = String::new();
+        for index in 0..deltas {
+            let delta = if index < deltas / 2 {
+                serde_json::json!({"reasoning_content": format!("r{index} ")})
+            } else {
+                serde_json::json!({"content": format!("t{index} ")})
+            };
+            body.push_str(&format!(
+                "data: {}\n\n",
+                serde_json::json!({"choices":[{"index":0,"delta":delta}]})
+            ));
+        }
+        body.push_str("data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":5}}\n\ndata: [DONE]\n\n");
+        socket
+            .write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        socket.write_all(body.as_bytes()).await.unwrap();
+        socket.shutdown().await.unwrap();
+    });
+
+    let config = Config {
+        server_url: format!("http://{address}/v1"),
+        model: "test-model".to_string(),
+        context_size: 4096,
+        connection_kind: ConnectionKind::OpenAiChatCompletions,
+        record_tokens,
+        ..Default::default()
+    };
+    let mut context = ContextManager::new(4096, None);
+    context.add_message("user", "stream fast");
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let session = tempfile::tempdir().unwrap();
+    let started = std::time::Instant::now();
+    trigger_llm_request_with_surface(
+        crate::client::RequestExecution {
+            client: Client::new(),
+            tx,
+            token: CancellationToken::new(),
+            is_debug: false,
+            session_dir: Some(session.path().to_string_lossy().into_owned()),
+            tool_surface: crate::tools::ToolSurface::Headless,
+        },
+        config,
+        &context,
+    )
+    .unwrap();
+    let mut assembled = String::new();
+    loop {
+        match tokio::time::timeout(std::time::Duration::from_secs(30), rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            StreamEvent::Chunk(chunk) => assembled.push_str(&chunk),
+            StreamEvent::Done { .. } => break,
+            StreamEvent::Error(error) => panic!("synthetic stream failed: {error}"),
+            _ => {}
+        }
+    }
+    let elapsed = started.elapsed();
+    server.await.unwrap();
+    (elapsed, assembled, session)
+}
+
+fn expected_synthetic_content(deltas: usize) -> String {
+    let mut expected = String::from("<think>\n");
+    for index in 0..deltas {
+        if index == deltas / 2 {
+            expected.push_str("</think>\n");
+        }
+        expected.push_str(&if index < deltas / 2 {
+            format!("r{index} ")
+        } else {
+            format!("t{index} ")
+        });
+    }
+    expected
+}
+
+#[tokio::test]
+async fn streaming_many_deltas_never_blocks_on_storage_per_token() {
+    const DELTAS: usize = 5_000;
+    let expected = expected_synthetic_content(DELTAS);
+
+    let (elapsed, assembled, session) = stream_synthetic_deltas(DELTAS, false).await;
+    assert_eq!(assembled, expected);
+    // A storage write per delta cost ~35 ms; amortised cost must stay well under 1 ms.
+    assert!(
+        elapsed < std::time::Duration::from_millis(DELTAS as u64 / 2),
+        "{DELTAS} deltas took {elapsed:?}"
+    );
+    assert_eq!(
+        crate::storage::native::read(session.path(), "tokens.jsonl").unwrap(),
+        None,
+        "tokens.jsonl is opt-in"
+    );
+
+    let (elapsed, assembled, session) = stream_synthetic_deltas(DELTAS, true).await;
+    assert_eq!(assembled, expected);
+    assert!(
+        elapsed < std::time::Duration::from_millis(DELTAS as u64 / 2),
+        "{DELTAS} recorded deltas took {elapsed:?}"
+    );
+    // Complete before Done, in playback's format and order.
+    let recorded = crate::storage::native::read(session.path(), "tokens.jsonl")
+        .unwrap()
+        .expect("tokens.jsonl recorded");
+    let mut replayed = String::new();
+    let mut kinds = std::collections::BTreeMap::<String, usize>::new();
+    let mut last_t = 0;
+    for line in String::from_utf8(recorded).unwrap().lines() {
+        let entry: serde_json::Value = serde_json::from_str(line).unwrap();
+        let t = entry["t"].as_u64().unwrap();
+        assert!(t >= last_t);
+        last_t = t;
+        *kinds
+            .entry(entry["kind"].as_str().unwrap().to_string())
+            .or_default() += 1;
+        replayed.push_str(entry["c"].as_str().unwrap_or(""));
+    }
+    assert_eq!(replayed, expected);
+    assert_eq!(kinds["reasoning"], DELTAS / 2);
+    assert_eq!(kinds["text"], DELTAS / 2);
+    assert_eq!(kinds["synthetic"], 2);
+}
+
 #[test]
 fn preparation_never_drops_the_active_user_prompt_to_fit_fixed_context() {
     let config = Config {

@@ -159,7 +159,7 @@ pub(crate) fn to_gemma_message(message: &Message) -> gemma_chat::Message {
         content,
         tool_call_id: message.tool_call_id.clone(),
         tool_calls,
-        reasoning_content: None,
+        reasoning_content: message.thinking.clone(),
     }
 }
 

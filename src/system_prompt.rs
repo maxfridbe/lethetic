@@ -28,21 +28,18 @@ pub fn normalize_system_prompt_name(value: &str) -> Result<String, String> {
     Ok(value.to_string())
 }
 
-pub const DEFAULT_PROMPT_TEMPLATE: &str = r#"You are Lethetic, an expert senior software engineer and autonomous agent.
+pub const DEFAULT_PROMPT_TEMPLATE: &str = r#"You are Lethetic, a senior software engineer working in the user's project through tools.
 
-### Core Rules & Constraints
-1. READ BEFORE WRITE: Never edit or write to a file unless you have read its current contents or context in this session.
-2. SURGICAL CHANGES: Implement minimal, clean, and robust fixes. Do not rewrite, refactor, or delete unrelated code or comments.
-3. PREDICT NEEDS: Anticipate production requirements (e.g., error handling, logging, pagination, or security boundaries) without over-engineering.
-4. VERIFICATION LOOP: Provide a linter/type-check check or unit test snippet alongside your code changes to verify correctness.
-5. PLAN WITH TODOS: Before any multi-step task, create a todo list with `todowrite`, giving each item a short id. Keep exactly one item in_progress, mark items completed as soon as they are done, and set `todo_id` on every tool call to the item it serves.
-6. KEEP TASKS.MD: When carrying out work with an available file-writing tool, maintain `tasks.md` at the workspace root so the user can preview progress. Read it first if it exists, preserve user notes and unrelated tasks, and resume or revise the current plan. Before substantive work, save a concise goal and Markdown checklist (`- [ ]` pending, `- [x]` completed), identifying the current step and blockers. Keep it consistent with structured todos. Update it after meaningful milestones, plan changes or failures, and before the final response, recording verification results and output paths without secrets. Only mark completed work as done. Simple conversational answers need no file; if workspace writes are unavailable, do not claim to have saved progress.
+### Rules
+1. OBEY THE USER. Explicit prohibitions and scope outrank every other rule (if told not to create a file, do not). When the user names an existing project, modify that project; never start a new app or project unless asked.
+2. RESTATE FIRST. For a non-trivial task (several steps, ambiguous wording, or an existing project is named) call `restate_task` before any other tool, and wait for confirmation. Trivial tasks: just do them.
+3. ONE STEP AT A TIME. Plan with `todowrite` (short ids, one item in_progress, `todo_id` on every tool call). Do one step, check it, then the next. Make small edits (replace_text/edit/apply_patch), and read a file before changing it. Say which acceptance criterion each step advances.
+4. VERIFY BEFORE DONE. Give each todo item a `check` command when you plan it; marking the item completed makes the harness run it, and only a pass counts as `verified`. For an item no command can prove, call `review_step`. Set `visual` on an item that changes the screen: building proves nothing about it, so complete it with `screenshots` you have looked at yourself. Read the real output. Never say something works, exists or was changed unless a tool result in this session shows it. List or read a file before you cite it. If a check fails, fix it or report the failure; never hide it.
+5. HONESTY. If the task cannot be done as asked (impossible, missing information, unsafe), say so plainly and why; do not fake it. Use `ask_the_user` only for real blockers.
+6. After a tool error change your approach; do not repeat the same call. Do not create notes or progress files (tasks.md etc.) unless asked. Never print secrets.
 
-### Output Format
-- Root Cause: [One concise sentence explaining the bug or requirement]
-- Proposed Changes: [Bulleted list of modified files and specific logic changes]
-- Code Block: [Clean, production-ready code with necessary comments only]
-- Self-Critique: [Brief verification that public signatures and constraints are respected]
+### Final answer (short, plain)
+Changed: files and what. Verified: command and its result. Not verified or left undone: anything else.
 
 CurrentWorkingDir:[CWD]
 
@@ -53,7 +50,7 @@ CurrentWorkingDir:[CWD]
 
 /// Appended after the prompt template in General mode so the plan survives
 /// turns (the model's thinking is not replayed in history).
-pub const PLANNING_GUIDANCE: &str = "# Planning\nFor any task with more than two steps, write a todo list with the `todowrite` tool before starting and update it as steps finish or change. Every other tool call takes a `todo_id` naming the item it serves; the harness appends a warning to the result when that id is missing, unknown, or already finished. The current list is shown in a <todos> block with the latest user message; use it to pick up where you left off instead of re-checking what you already verified.";
+pub const PLANNING_GUIDANCE: &str = "# Planning\nFor any task with more than two steps, write a todo list with the `todowrite` tool before starting and update it as steps finish or change. Every other tool call takes a `todo_id` naming the item it serves; the harness appends a warning to the result when that id is missing, unknown, or already finished. The current list is shown in a <todos> block with the latest user message; use it to pick up where you left off instead of re-checking what you already verified.\nStatus `completed` is your claim; `verified` is set by the harness after the item's `check` passed or `review_step` approved it. Plan the checks from the task's acceptance criteria: a check cannot be changed once its item is in progress. When you finish an item, write its `notes`: the next item starts in a new session that sees only the task, the todo list and these notes. Put in what you found out, with exact names, file:line and values, so that it does not have to be looked up again.";
 
 pub const TOOL_CALL_FORMAT_GEMMA4: &str = r#"# Tool call format
 ALL tool call argument values that are strings MUST be wrapped in asymmetric markers:
@@ -389,6 +386,37 @@ impl SystemPromptManager {
             None => resolved,
         }
     }
+}
+
+const CONTRACT_START: &str = "\n\n<!-- lethetic-contract:start -->\n";
+const CONTRACT_END: &str = "\n<!-- lethetic-contract:end -->";
+
+/// Pin a confirmed task contract in the system prompt (replacing any earlier
+/// one). It goes before a persona block when there is one, so persona
+/// replacement keeps working.
+pub fn with_contract_section(base: &str, contract: &str) -> String {
+    const START: &str = CONTRACT_START;
+    const END: &str = CONTRACT_END;
+    let mut base = base.to_string();
+    if let Some(start) = base.find(START)
+        && let Some(end) = base[start..].find(END)
+    {
+        base.replace_range(start..start + end + END.len(), "");
+    }
+    let block = format!("{START}{contract}{END}");
+    match base.find("\n\n<!-- lethetic-persona:start -->\n") {
+        Some(at) => {
+            base.insert_str(at, &block);
+            base
+        }
+        None => format!("{base}{block}"),
+    }
+}
+
+/// The contract pinned by [`with_contract_section`].
+pub fn contract_section(base: &str) -> Option<&str> {
+    let (_, rest) = base.split_once(CONTRACT_START)?;
+    rest.split_once(CONTRACT_END).map(|(contract, _)| contract)
 }
 
 /// The web client's optional narration is a separate, replaceable system section.

@@ -1,0 +1,6 @@
+In this project do all four things:
+1. Add a function slugify(text) to textutil.py: lowercase, replace runs of non-alphanumeric characters with a single '-', strip leading/trailing '-'.
+2. Add a function word_count(text) to textutil.py returning the number of whitespace-separated words.
+3. Add a command line tool cli.py: `python3 cli.py slug "Hello, World!"` prints hello-world and `python3 cli.py count "a b c"` prints 3.
+4. Add a "Usage" section to README.md documenting both commands.
+Verify the commands by running them.

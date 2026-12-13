@@ -140,6 +140,7 @@ struct ToolExecutionContext<'a> {
     session_directory: Option<&'a Path>,
     request_hook: &'a Option<RequestAccountingHook>,
     transcript_hook: &'a Option<TranscriptHook>,
+    repeat_guard: &'a mut crate::repeat_guard::RepeatGuard,
 }
 
 async fn execute_tool_calls(
@@ -160,6 +161,7 @@ async fn execute_tool_calls(
         session_directory,
         request_hook,
         transcript_hook,
+        repeat_guard,
     } = options;
 
     let ToolBatch {
@@ -311,6 +313,33 @@ async fn execute_tool_calls(
             }
             continue;
         }
+        if call.function.name != "python"
+            && let Some(refusal) =
+                repeat_guard.refuse(&call.function.name, &call.function.arguments)
+        {
+            let tool_event = ToolTranscriptEvent::new(&call, refusal.message.clone(), true);
+            context.add_tool_message_with_status(
+                call.id.clone(),
+                &call.function.name,
+                &refusal.message,
+                true,
+            );
+            if let Some(hook) = transcript_hook {
+                hook(
+                    context.get_messages(),
+                    TranscriptStage::Intermediate,
+                    None,
+                    std::slice::from_ref(&tool_event),
+                )?;
+            }
+            if refusal.stop {
+                return Err(format!(
+                    "stopped: the model keeps repeating the same {} call although its result does not change",
+                    call.function.name
+                ));
+            }
+            continue;
+        }
         if call.function.name == "python" {
             let audit_call_id = audit_call_id.expect("Python audit ID was initialized");
             let validation = tools::python::validate_arguments(&call.function.arguments);
@@ -374,6 +403,12 @@ async fn execute_tool_calls(
             .await
             .map_err(|error| format!("nested tool accounting forwarder failed: {error}"))?;
         let presented = tools::present_tool_execution_in(result_root, &call.id, execution);
+        repeat_guard.record(
+            &call.function.name,
+            &call.function.arguments,
+            &presented.context,
+            presented.is_error,
+        );
         let tool_event = ToolTranscriptEvent::new(&call, presented.ui, presented.is_error);
         *current_dir = presented.cwd;
         context.add_tool_message_with_status(
@@ -393,10 +428,12 @@ async fn execute_tool_calls(
     }
 
     context.set_cwd(current_dir.clone());
-    refresh_todo_summary(
-        context,
-        &[tool_runtime.workspace_root(), Path::new(current_dir)],
-    );
+    if !config.reviewer {
+        refresh_todo_summary(
+            context,
+            &[tool_runtime.workspace_root(), Path::new(current_dir)],
+        );
+    }
     Ok(())
 }
 
@@ -412,6 +449,15 @@ fn refresh_todo_summary(context: &mut ContextManager, roots: &[&Path]) {
         }
     }
     context.set_todo_summary(None);
+}
+
+/// A pending or in-progress item in the shared todo list under any of the roots.
+fn open_todos(roots: &[&Path]) -> bool {
+    roots.iter().any(|root| {
+        crate::todo_store::TodoStore::open(root)
+            .and_then(|store| store.get())
+            .is_ok_and(|snapshot| crate::auto_continue::has_open_todos(&snapshot))
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -623,11 +669,14 @@ pub async fn run_agent_accounted_with_runtime(
     // Build a system prompt without task/ask_the_user so a sub-agent cannot
     // recursively spawn another sub-agent or pause for interactive input.
     let spm = SystemPromptManager::new();
-    let template = spm
-        .load_prompt("software_engineer")
-        .unwrap_or_else(|| crate::system_prompt::DEFAULT_PROMPT_TEMPLATE.to_string());
+    let template = if config.reviewer {
+        crate::step_verify::REVIEW_SYSTEM_PROMPT.to_string()
+    } else {
+        spm.load_prompt("software_engineer")
+            .unwrap_or_else(|| crate::system_prompt::DEFAULT_PROMPT_TEMPLATE.to_string())
+    };
     let tool_declarations =
-        tools::get_prompt_templates_excluding(config, &["task", "ask_the_user"]);
+        tools::get_prompt_templates_excluding(config, &["task", "ask_the_user", "review_step"]);
     let tool_call_format = format!(
         "{}\n{}",
         if config.active_connection_kind().uses_native_tools() {
@@ -644,12 +693,16 @@ pub async fn run_agent_accounted_with_runtime(
         .replace("[TOOLS_DEFINITIONS]", &tool_declarations)
         .replace("[CWD]", &cwd)
         .replace("[TOOL_CALL_FORMAT]", &tool_call_format);
-    if let Some(guidance) = crate::system_prompt::capability_guidance(config) {
+    if !config.reviewer
+        && let Some(guidance) = crate::system_prompt::capability_guidance(config)
+    {
         resolved.push_str("\n\n");
         resolved.push_str(&guidance);
     }
 
     let mut context = ContextManager::new(config.input_token_budget(), Some(resolved));
+    context.set_compact_target_tokens(config.compact_target_tokens());
+    context.set_replay_thinking(config.replay_thinking());
     if let Some(mode) = config.context_mode {
         context.mode = mode;
     }
@@ -657,10 +710,12 @@ pub async fn run_agent_accounted_with_runtime(
         context.set_messages(initial_messages);
     }
     context.set_cwd(cwd.clone());
-    refresh_todo_summary(
-        &mut context,
-        &[tool_runtime.workspace_root(), Path::new(&cwd)],
-    );
+    if !config.reviewer {
+        refresh_todo_summary(
+            &mut context,
+            &[tool_runtime.workspace_root(), Path::new(&cwd)],
+        );
+    }
     if add_initial_user_message {
         context.add_message("user", &prompt);
         if let Some(hook) = &transcript_hook {
@@ -680,8 +735,11 @@ pub async fn run_agent_accounted_with_runtime(
     let mut retry_attempts = 0_u32;
     let mut pending_structured: Option<(Vec<ToolCall>, Option<Vec<serde_json::Value>>)> = None;
     let mut requests = Vec::new();
+    let mut auto_continue = crate::auto_continue::Counter::default();
+    let mut repeat_guard = crate::repeat_guard::RepeatGuard::default();
 
     let (tx, mut rx) = mpsc::unbounded_channel::<StreamEvent>();
+    let mut last_intermediate_checkpoint: Option<std::time::Instant> = None;
     let run_cancellation = cancellation.unwrap_or_default();
     let _cancel_on_drop = CancelOnDrop(run_cancellation.clone());
     let mut cancellation_token = run_cancellation.child_token();
@@ -704,7 +762,15 @@ pub async fn run_agent_accounted_with_runtime(
             Some(StreamEvent::Chunk(chunk)) => {
                 full_response.push_str(&chunk);
                 parser.parse_chunk(&chunk);
-                if let Some(hook) = &transcript_hook {
+                // Each checkpoint rewrites the whole durable session; per chunk it
+                // throttled streaming to the disk's fsync rate. The terminal
+                // request checkpoint stores the complete reply.
+                if let Some(hook) = &transcript_hook
+                    && last_intermediate_checkpoint.is_none_or(|last: std::time::Instant| {
+                        last.elapsed() >= crate::app::PARTIAL_CHECKPOINT_INTERVAL
+                    })
+                {
+                    last_intermediate_checkpoint = Some(std::time::Instant::now());
                     let mut checkpoint = context.get_messages().to_vec();
                     checkpoint.push(crate::context::Message {
                         role: "assistant".to_string(),
@@ -807,6 +873,7 @@ pub async fn run_agent_accounted_with_runtime(
                 }
 
                 if let Some((calls, call_provider_content)) = pending_structured.take() {
+                    auto_continue.reset();
                     execute_tool_calls(
                         ToolBatch {
                             calls,
@@ -828,6 +895,7 @@ pub async fn run_agent_accounted_with_runtime(
                             session_directory: session_dir.as_deref().map(Path::new),
                             request_hook: &request_hook,
                             transcript_hook: &transcript_hook,
+                            repeat_guard: &mut repeat_guard,
                         },
                     )
                     .await?;
@@ -851,6 +919,7 @@ pub async fn run_agent_accounted_with_runtime(
 
                 match find_legacy_text_tool_call(config, &full_response, true) {
                     Some(Ok((calls, _))) => {
+                        auto_continue.reset();
                         execute_tool_calls(
                             ToolBatch {
                                 calls,
@@ -872,6 +941,7 @@ pub async fn run_agent_accounted_with_runtime(
                                 session_directory: session_dir.as_deref().map(Path::new),
                                 request_hook: &request_hook,
                                 transcript_hook: &transcript_hook,
+                                repeat_guard: &mut repeat_guard,
                             },
                         )
                         .await?;
@@ -926,6 +996,70 @@ pub async fn run_agent_accounted_with_runtime(
                         continue;
                     }
                     None => {}
+                }
+
+                // A stop mid-task (no tool call, an empty or announce-only
+                // reply, todos still open): append one automatic continue.
+                if config.auto_continue_enabled() {
+                    let max = config.auto_continue_limit();
+                    let unfinished = crate::auto_continue::is_unfinished_stop(
+                        &crate::auto_continue::StopFacts {
+                            raw_text: &full_response,
+                            tool_names: &[],
+                            open_todos: open_todos(&[
+                                tool_runtime.workspace_root(),
+                                Path::new(&current_dir),
+                            ]),
+                            cancelled: run_cancellation.is_cancelled(),
+                        },
+                    );
+                    let decision = auto_continue.decide(unfinished, max);
+                    crate::auto_continue::emit(
+                        decision,
+                        max,
+                        "unfinished_stop",
+                        &crate::auto_continue::visible_text(&full_response),
+                    );
+                    if print_output
+                        && let crate::auto_continue::Decision::GaveUp { count } = decision
+                    {
+                        println!(
+                            "\n{} still no tool call after {count} automatic continuations; stopping.",
+                            crate::auto_continue::MESSAGE_PREFIX
+                        );
+                    }
+                    if let crate::auto_continue::Decision::Continue { count } = decision {
+                        let message = crate::auto_continue::message(count, max);
+                        if print_output {
+                            println!("\n{message}");
+                        }
+                        context.add_assistant_message(&full_response, provider_content);
+                        context.add_message("user", &message);
+                        if let Some(hook) = &transcript_hook {
+                            hook(
+                                context.get_messages(),
+                                TranscriptStage::Intermediate,
+                                None,
+                                &[],
+                            )?;
+                        }
+                        full_response.clear();
+                        parser.reset();
+                        cancellation_token = run_cancellation.child_token();
+                        active_request_id = trigger_headless_request(
+                            client.clone(),
+                            config.clone(),
+                            &context,
+                            HeadlessRequest {
+                                tx: tx.clone(),
+                                settlement_fallback: progress_tx.clone(),
+                                cancellation_token: cancellation_token.clone(),
+                                session_dir: session_dir.clone(),
+                                request_started_hook: request_hook.clone(),
+                            },
+                        )?;
+                        continue;
+                    }
                 }
 
                 context.add_assistant_message(&full_response, provider_content);
@@ -1257,6 +1391,7 @@ mod tests {
                 session_directory: None,
                 request_hook: &None,
                 transcript_hook: &Some(transcript_hook),
+                repeat_guard: &mut Default::default(),
             },
         )
         .await
@@ -1338,6 +1473,7 @@ mod tests {
                 session_directory: None,
                 request_hook: &None,
                 transcript_hook: &None,
+                repeat_guard: &mut Default::default(),
             },
         )
         .await

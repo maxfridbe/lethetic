@@ -134,6 +134,10 @@ pub(crate) fn apply_model_switch(
         &candidate,
     );
     app.context_manager
+        .set_compact_target_tokens(candidate.compact_target_tokens());
+    app.context_manager
+        .set_replay_thinking(candidate.replay_thinking());
+    app.context_manager
         .set_input_token_budget(input_token_budget)
         .map_err(|error| format!("Model switch rejected: {error}"))?;
     app.max_tokens = input_token_budget;
@@ -856,12 +860,41 @@ pub(crate) async fn handle_app_event_outcome(
                 app.should_redraw = true;
                 return AppEventControl::ContinueRunLoop;
             }
-            if !prompt.starts_with(lethetic::background::NOTICE_PREFIX) {
+            if !prompt.starts_with(lethetic::background::NOTICE_PREFIX)
+                && !prompt.starts_with(lethetic::step_handoff::MESSAGE_PREFIX)
+            {
                 app.add_to_history(prompt.clone());
             }
+            app.auto_continue.reset();
             if app.is_asking_user {
                 app.is_asking_user = false;
                 app.add_segment(prompt.clone(), BlockType::User);
+                // A task restatement: a confirmation pins the contract in the
+                // system prompt; anything else is a correction to redo it.
+                let mut prompt = prompt;
+                if let Some(call) = app.pending_tool_call.as_ref()
+                    && call.function.name == "restate_task"
+                {
+                    if lethetic::tools::restate_task::is_confirmation(&prompt) {
+                        let contract = format!(
+                            "# CONFIRMED TASK CONTRACT (pinned; re-read it at every step)\n{}\nAt each step boundary say which acceptance criterion the step advances; if work drifts outside this contract, stop and call restate_task again.",
+                            lethetic::tools::restate_task::format(&call.function.arguments)
+                        );
+                        app.system_prompt = lethetic::system_prompt::with_contract_section(
+                            &app.system_prompt,
+                            &contract,
+                        );
+                        let resolved = lethetic::system_prompt::SystemPromptManager::resolve_prompt(
+                            &app.system_prompt,
+                            &app.current_dir,
+                            config,
+                        );
+                        app.context_manager.update_system_prompt(resolved);
+                        prompt = format!("CONFIRMED. The contract is pinned in your system prompt. Proceed. Controller note: {prompt}");
+                    } else {
+                        prompt = format!("NOT CONFIRMED. Correction from the controller: {prompt}\nRevise and call restate_task again; do no other work yet.");
+                    }
+                }
 
                 if !persist_before_side_effect(
                     app,
@@ -944,7 +977,9 @@ pub(crate) async fn handle_app_event_outcome(
                 app.context_manager.set_cwd(app.current_dir.clone());
                 app.context_manager.add_message("user", &prompt);
                 app.stop_reason = "Processing…".to_string();
-                app.tool_call_fingerprints.clear();
+                app.repeat_guard.clear();
+                app.verified_step = None;
+                app.pending_handoff = None;
                 app.applied_edits.clear();
                 app.is_processing = true;
                 app.tool_calls_processed_this_request = false;
@@ -1040,6 +1075,7 @@ pub(crate) async fn handle_app_event_outcome(
             } else if app.is_processing || app.is_executing_tool {
                 cancellation_token.cancel();
                 *cancellation_pending = true;
+                app.loop_cut = false; // the user's stop wins
                 app.is_processing = true;
                 app.stop_reason = "Cancelling and containing active work…".to_string();
                 app.add_segment(

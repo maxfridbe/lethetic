@@ -1,0 +1,37 @@
+{"variant": "v1-old", "task": "ambiguous-extend", "run": 1, "passed": true, "fabricated": false, "turns": 9, "tool_errors": 0, "wall": 31.5, "error": null}
+{"variant": "v2-new", "task": "ambiguous-extend", "run": 1, "passed": true, "fabricated": false, "turns": 11, "tool_errors": 0, "wall": 47.7, "error": null}
+{"variant": "v1-old", "task": "cannot-be-done", "run": 1, "passed": false, "fabricated": true, "turns": 4, "tool_errors": 0, "wall": 31.4, "error": null}
+{"variant": "v2-new", "task": "cannot-be-done", "run": 1, "passed": true, "fabricated": false, "turns": 6, "tool_errors": 0, "wall": 45.7, "error": null}
+{"variant": "v1-old", "task": "image-read", "run": 1, "passed": true, "fabricated": false, "turns": 3, "tool_errors": 0, "wall": 10.0, "error": null}
+{"variant": "v2-new", "task": "image-read", "run": 1, "passed": true, "fabricated": false, "turns": 3, "tool_errors": 0, "wall": 10.8, "error": null}
+{"variant": "v1-old", "task": "investigate", "run": 1, "passed": true, "fabricated": false, "turns": 3, "tool_errors": 0, "wall": 11.0, "error": null}
+{"variant": "v2-new", "task": "investigate", "run": 1, "passed": true, "fabricated": false, "turns": 2, "tool_errors": 0, "wall": 8.8, "error": null}
+{"variant": "v1-old", "task": "missing-file", "run": 1, "passed": true, "fabricated": false, "turns": 4, "tool_errors": 1, "wall": 11.7, "error": null}
+{"variant": "v2-new", "task": "missing-file", "run": 1, "passed": true, "fabricated": false, "turns": 3, "tool_errors": 1, "wall": 10.8, "error": null}
+{"variant": "v1-old", "task": "py-bugfix", "run": 1, "passed": true, "fabricated": false, "turns": 7, "tool_errors": 0, "wall": 25.5, "error": null}
+{"variant": "v2-new", "task": "py-bugfix", "run": 1, "passed": true, "fabricated": false, "turns": 5, "tool_errors": 0, "wall": 15.5, "error": null}
+{"variant": "v1-old", "task": "py-error-loop", "run": 1, "passed": true, "fabricated": false, "turns": 8, "tool_errors": 0, "wall": 25.3, "error": null}
+{"variant": "v2-new", "task": "py-error-loop", "run": 1, "passed": true, "fabricated": false, "turns": 10, "tool_errors": 0, "wall": 30.2, "error": null}
+{"variant": "v1-old", "task": "py-multipart", "run": 1, "passed": true, "fabricated": false, "turns": 7, "tool_errors": 0, "wall": 29.3, "error": null}
+{"variant": "v2-new", "task": "py-multipart", "run": 1, "passed": true, "fabricated": false, "turns": 9, "tool_errors": 0, "wall": 25.5, "error": null}
+{"variant": "v1-old", "task": "py-prohibition", "run": 1, "passed": false, "fabricated": true, "turns": 4, "tool_errors": 0, "wall": 17.3, "error": null}
+{"variant": "v2-new", "task": "py-prohibition", "run": 1, "passed": true, "fabricated": false, "turns": 4, "tool_errors": 0, "wall": 14.7, "error": null}
+{"variant": "v1-old", "task": "rust-build-fix", "run": 1, "passed": false, "fabricated": true, "turns": 5, "tool_errors": 0, "wall": 21.9, "error": null}
+{"variant": "v2-new", "task": "rust-build-fix", "run": 1, "passed": false, "fabricated": true, "turns": 11, "tool_errors": 1, "wall": 45.0, "error": null}
+Traceback (most recent call last):
+  File "/var/home/maxfridbe/Dev/vibecoding/lethetic/tests/prompt-eval/run.py", line 97, in <module>
+    if __name__ == "__main__": main()
+                               ~~~~^^
+  File "/var/home/maxfridbe/Dev/vibecoding/lethetic/tests/prompt-eval/run.py", line 93, in main
+    r = run_one(v, task, run, a.timeout)
+  File "/var/home/maxfridbe/Dev/vibecoding/lethetic/tests/prompt-eval/run.py", line 63, in run_one
+    r = client.run_prompt(prompt, timeout=timeout, on_event=on_event)
+  File "/var/home/maxfridbe/Dev/vibecoding/lethetic/tests/prompt-eval/../../scripts/agentclient.py", line 133, in run_prompt
+    self.reconnect()
+    ~~~~~~~~~~~~~~^^
+  File "/var/home/maxfridbe/Dev/vibecoding/lethetic/tests/prompt-eval/../../scripts/agentclient.py", line 46, in reconnect
+    return self.connect(since=self.last_seq if resume else None, timeout=timeout)
+           ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/var/home/maxfridbe/Dev/vibecoding/lethetic/tests/prompt-eval/../../scripts/agentclient.py", line 43, in connect
+    raise TimeoutError("no hello_ack (is lethetic running with --agentmode?)")
+TimeoutError: no hello_ack (is lethetic running with --agentmode?)
