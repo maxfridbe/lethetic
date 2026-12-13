@@ -1098,7 +1098,11 @@ async fn a_final_answer_or_a_question_is_not_auto_continued() {
 /// user's stop during the cut does not.
 #[tokio::test]
 async fn a_loop_cut_auto_continues_unless_the_user_stopped() {
-    for user_stopped in [false, true] {
+    // The cut request either reports cancellation or, when the provider
+    // finished inside the bounded post-cancel drain, completes with Done.
+    for (user_stopped, ended_by_done) in
+        [(false, false), (true, false), (false, true), (true, true)]
+    {
         let mut config = Config {
             context_size: 100_000,
             auto_continue: Some(true),
@@ -1135,10 +1139,14 @@ async fn a_loop_cut_auto_continues_unless_the_user_stopped() {
         }
         let turn = context.app.active_logical_turn_id.clone();
         assert!(turn.is_some());
-        let cancelled = StreamEvent::RequestCancelled {
-            request_id: "r1".to_string(),
+        let ended = if ended_by_done {
+            done_event("r1")
+        } else {
+            StreamEvent::RequestCancelled {
+                request_id: "r1".to_string(),
+            }
         };
-        handle_stream_event(&mut context, cancelled).await;
+        handle_stream_event(&mut context, ended).await;
         let sent = auto_continue_messages(context.app);
         assert_eq!(sent.len(), usize::from(!user_stopped), "{sent:?}");
         assert!(sent.iter().all(|m| m.contains("cut off")));

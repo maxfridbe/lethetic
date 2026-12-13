@@ -199,6 +199,17 @@ fn continue_after_loop_cut(context: &mut RuntimeContext<'_>, turn: Option<String
     }
 }
 
+/// Settle a cancelled request (whether it ended as RequestCancelled or as a
+/// Done that raced the cancellation) and, when the loop detector caused the
+/// cancellation, run its automatic follow-up.
+fn settle_cancellation_and_continue_after_loop_cut(context: &mut RuntimeContext<'_>) {
+    let turn = context.app.active_logical_turn_id.clone();
+    settle_provider_cancellation(context);
+    if std::mem::take(&mut context.app.loop_cut) && !context.app.is_processing {
+        continue_after_loop_cut(context, turn);
+    }
+}
+
 fn settle_provider_cancellation(context: &mut RuntimeContext<'_>) {
     context.app.request_start_time = None;
     context.full_response_content.clear();
@@ -1308,11 +1319,7 @@ pub(crate) async fn handle_stream_event(
                 .app
                 .log_debug(&format!("REQUEST_CANCELLED: {request_id}"));
             if context.cancellation_pending {
-                let turn = context.app.active_logical_turn_id.clone();
-                settle_provider_cancellation(context);
-                if std::mem::take(&mut context.app.loop_cut) && !context.app.is_processing {
-                    continue_after_loop_cut(context, turn);
-                }
+                settle_cancellation_and_continue_after_loop_cut(context);
             }
         }
         StreamEvent::UsageUpdate { request_id, usage } => {
@@ -1343,7 +1350,10 @@ pub(crate) async fn handle_stream_event(
                 if context.app.active_request_id.as_deref() == Some(request_id.as_str()) {
                     context.app.active_request_id = None;
                 }
-                settle_provider_cancellation(context);
+                // A loop cut near the end of a reply can see the provider finish
+                // inside the bounded post-cancel drain, so Done arrives instead
+                // of RequestCancelled. The cut must still continue.
+                settle_cancellation_and_continue_after_loop_cut(context);
             } else {
                 context.app.is_processing = false;
                 if !context.config.active_connection_kind().uses_native_tools()
