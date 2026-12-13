@@ -118,8 +118,15 @@ pub(super) fn notes_request(item: &TodoItem, all: &[TodoItem]) -> Option<String>
     if open.is_empty() || written >= MIN_NOTES_CHARS {
         return None;
     }
+    let problem = if written == 0 {
+        "needs `notes` first".to_string()
+    } else {
+        format!(
+            "has `notes` that are too short: {written} characters given, at least {MIN_NOTES_CHARS} needed. Add more detail to the notes"
+        )
+    };
     Some(format!(
-        "NOT FINISHED: '{}' needs `notes` first. The next step starts in a new session that does not see this conversation, only the notes. Write down what you found out that these steps need, so that nobody has to look it up again: exact names, signatures and file:line (also in libraries), values and limits, commands that work, decisions, pitfalls. Then finish the item again. Still open:\n- {}",
+        "NOT FINISHED: '{}' {problem}. The next step starts in a new session that does not see this conversation, only the notes. Write down what you found out that these steps need, so that nobody has to look it up again: exact names, signatures and file:line (also in libraries), values and limits, commands that work, decisions, pitfalls. Then finish the item again. Still open:\n- {}",
         item.id.as_deref().unwrap_or("?"),
         open.join("\n- ")
     ))
@@ -447,6 +454,20 @@ mod tests {
                 .contains("- b")
         );
         assert_eq!(notes_request(&short, &[short.clone(), done]), None);
+        let short_text = notes_request(&short, &[short.clone(), open.clone()]).unwrap();
+        assert!(
+            short_text.contains("too short")
+                && short_text.contains("21 characters")
+                && short_text.contains("100"),
+            "{short_text}"
+        );
+        assert!(!short_text.contains("needs `notes` first"), "{short_text}");
+        let missing = item("a", TodoStatus::Completed, None);
+        assert!(
+            notes_request(&missing, &[missing.clone(), open.clone()])
+                .unwrap()
+                .contains("needs `notes` first")
+        );
         let full = item("a", TodoStatus::Completed, Some("fact ".repeat(30)));
         assert_eq!(notes_request(&full, &[full.clone(), open]), None);
     }
