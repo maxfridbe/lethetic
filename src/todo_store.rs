@@ -133,6 +133,23 @@ pub struct TodoItem {
     /// How the item was verified (set by the harness).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evidence: Option<String>,
+    /// The item changes what the user sees on screen, so only a review with
+    /// screenshots verifies it. Stays set once work has started.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub visual: bool,
+    /// Image files that show the finished item.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub screenshots: Vec<String>,
+    /// Why there can be no screenshots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_screenshots: Option<String>,
+    /// Reviews that rejected the item (set by the harness).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub failed_reviews: u32,
+}
+
+fn is_zero(count: &u32) -> bool {
+    *count == 0
 }
 
 impl TodoItem {
@@ -151,6 +168,10 @@ impl TodoItem {
             notes: None,
             base: None,
             evidence: None,
+            visual: false,
+            screenshots: Vec::new(),
+            no_screenshots: None,
+            failed_reviews: 0,
         }
     }
 
@@ -193,15 +214,26 @@ fn reconcile(
             item.notes = stored.and_then(|stored| stored.notes.clone());
         }
         item.base = stored.and_then(|stored| stored.base.clone());
+        item.visual |= stored.is_some_and(|stored| stored.visual && stored.base.is_some());
+        if let Some(stored) = stored {
+            if item.screenshots.is_empty() {
+                item.screenshots = stored.screenshots.clone();
+            }
+            if item.no_screenshots.is_none() {
+                item.no_screenshots = stored.no_screenshots.clone();
+            }
+        }
+        item.failed_reviews = stored.map_or(0, |stored| stored.failed_reviews);
         if item.base.is_none() && item.status != TodoStatus::Pending {
             item.base = Some(base.unwrap_or_default().to_string());
         }
         item.evidence = None;
         if matches!(item.status, TodoStatus::Verified | TodoStatus::Completed) {
             match stored {
-                Some(stored)
-                    if stored.status == TodoStatus::Verified && stored.content == item.content =>
-                {
+                Some(stored) if stored.status == TodoStatus::Verified => {
+                    // Models shorten the text of finished items when they
+                    // resend the list; what was verified is the stored text.
+                    item.content = stored.content.clone();
                     item.status = TodoStatus::Verified;
                     item.evidence = stored.evidence.clone();
                 }
@@ -401,6 +433,18 @@ impl TodoStore {
             TodoStatus::InProgress
         };
         item.evidence = passed.then(|| evidence.to_string());
+        self.write_next_locked(current.revision, current.todos)
+    }
+
+    /// A reviewer rejected the item: back to `in_progress`, and counted.
+    pub fn record_failed_review(&self, reviewed: &TodoItem) -> Result<TodoSnapshot, TodoStoreError> {
+        self.record_verification(reviewed, false, "")?;
+        self.root.verify()?;
+        let _lock = self.acquire_lock()?;
+        let mut current = self.read_locked()?;
+        if let Some(item) = current.todos.iter_mut().find(|item| item.id == reviewed.id) {
+            item.failed_reviews = item.failed_reviews.saturating_add(1);
+        }
         self.write_next_locked(current.revision, current.todos)
     }
 
@@ -675,16 +719,7 @@ mod tests {
     use super::*;
 
     fn item(id: &str, content: &str) -> TodoItem {
-        TodoItem {
-            id: Some(id.to_string()),
-            content: content.to_string(),
-            status: TodoStatus::Pending,
-            priority: TodoPriority::Medium,
-            check: None,
-            notes: None,
-            base: None,
-            evidence: None,
-        }
+        TodoItem::new(id, content, TodoStatus::Pending, TodoPriority::Medium)
     }
 
     #[test]
@@ -746,14 +781,23 @@ mod tests {
             assert_eq!(kept.todos[0].status, TodoStatus::Verified);
             assert_eq!(kept.todos[0].evidence.as_deref(), Some("check passed"));
         }
-        // Reopening or rewording the item drops it.
+        // Rewording does not change what was verified (or verify new words).
         let reworded = TodoItem {
             content: "something else".to_string(),
             ..with("a", TodoStatus::Verified, None)
         };
-        let changed = store.replace_current(vec![reworded]).unwrap();
-        assert_eq!(changed.todos[0].status, TodoStatus::Completed);
-        assert_eq!(changed.todos[0].evidence, None);
+        let kept = store.replace_current(vec![reworded]).unwrap();
+        assert_eq!(kept.todos[0].status, TodoStatus::Verified);
+        assert_eq!(kept.todos[0].content, "a");
+        // Reopening it drops the verdict.
+        store
+            .replace_current(vec![with("a", TodoStatus::InProgress, None)])
+            .unwrap();
+        let again = store
+            .replace_current(vec![with("a", TodoStatus::Completed, None)])
+            .unwrap();
+        assert_eq!(again.todos[0].status, TodoStatus::Completed);
+        assert_eq!(again.todos[0].evidence, None);
     }
 
     #[test]

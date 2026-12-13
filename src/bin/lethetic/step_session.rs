@@ -36,6 +36,7 @@ pub(crate) async fn start(context: &mut RuntimeContext<'_>, step: &str) {
         &app.user_requests(),
         &app.todos,
         changes.as_deref(),
+        &app.outside_lookups(),
         lethetic::system_prompt::contract_section(&app.system_prompt).is_some(),
     );
     let previous = app.session_id.clone();

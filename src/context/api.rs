@@ -487,7 +487,8 @@ fn project_messages(ctx: &ContextManager) -> Projection {
             conversation.push(Message::user(format!("{SYSTEM_NOTE_PREFIX}{note}")));
         }
     };
-    for message in &ctx.messages {
+    let thinking_from = ctx.thinking_sent_from();
+    for (index, message) in ctx.messages.iter().enumerate() {
         if matches!(message.role.as_str(), "user" | "assistant") {
             flush_notes(&mut pending_notes, &mut conversation);
         }
@@ -537,11 +538,15 @@ fn project_messages(ctx: &ContextManager) -> Projection {
                         block["id"] = call.id.clone().into();
                     }
                 }
-                conversation.push(Message::assistant_with_tools(
+                let mut sent = Message::assistant_with_tools(
                     ctx.strip_thinking(&message.content),
                     calls,
                     provider_content,
-                ));
+                );
+                if index >= thinking_from && sent.provider_content.is_none() {
+                    sent.thinking = super::thinking_of(&message.content);
+                }
+                conversation.push(sent);
             }
             "tool" => {
                 let (tool_call_id, result) = ContextManager::extract_tool_result_fields(
@@ -820,7 +825,8 @@ fn estimate_api_message(message: &Message) -> usize {
                 }
             })
         }),
-    };
+    }
+    .saturating_add(message.thinking.as_deref().map_or(0, str::len));
     let tool_bytes = message.tool_calls.iter().fold(0_usize, |total, call| {
         let argument_bytes = serde_json::to_vec(&call.arguments)
             .map(|encoded| encoded.len())

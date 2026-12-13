@@ -108,6 +108,18 @@ impl App {
         )
     }
 
+    /// What was looked up outside the project, for the next session.
+    pub fn outside_lookups(&self) -> String {
+        crate::step_handoff::lookups(
+            self.blocks
+                .iter()
+                .filter(|block| block.block_type == super::BlockType::User)
+                .map(|block| block.content.as_str()),
+            self.context_manager.get_messages(),
+            &self.current_dir,
+        )
+    }
+
     /// The task for a reviewer: the confirmed contract and the user's words.
     pub fn task_statement(&self) -> String {
         let requests = self.user_requests();
@@ -492,6 +504,10 @@ mod timing_tests {
                 notes: None,
                 base: None,
                 evidence: None,
+                visual: false,
+                screenshots: Vec::new(),
+                no_screenshots: None,
+                failed_reviews: 0,
             }],
         };
         let block = super::render_todo_context(&snapshot).unwrap();

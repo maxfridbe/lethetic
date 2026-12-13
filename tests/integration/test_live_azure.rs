@@ -54,6 +54,8 @@ fn azure_config() -> Result<Config, String> {
         auto_continue: None,
         auto_continue_max: None,
         fresh_session_per_step: None,
+        replay_thinking: None,
+        review_screen_steps: None,
         check_timeout_secs: None,
         review_model: None,
         review_server: None,

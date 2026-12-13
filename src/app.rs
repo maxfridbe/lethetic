@@ -296,6 +296,7 @@ impl App {
         let input_token_budget = config.input_token_budget();
         let mut context_manager = ContextManager::new(input_token_budget, Some(resolved_prompt));
         context_manager.set_compact_target_tokens(config.compact_target_tokens());
+        context_manager.set_replay_thinking(config.replay_thinking());
         if let Some(mode) = config.context_mode {
             context_manager.mode = mode;
         }

@@ -100,6 +100,10 @@ mod tests {
                     notes: None,
                     base: None,
                     evidence: None,
+                    visual: false,
+                    screenshots: Vec::new(),
+                    no_screenshots: None,
+                    failed_reviews: 0,
                 },
                 TodoItem {
                     id: None,
@@ -110,6 +114,10 @@ mod tests {
                     notes: None,
                     base: None,
                     evidence: None,
+                    visual: false,
+                    screenshots: Vec::new(),
+                    no_screenshots: None,
+                    failed_reviews: 0,
                 },
                 TodoItem {
                     id: None,
@@ -120,6 +128,10 @@ mod tests {
                     notes: None,
                     base: None,
                     evidence: None,
+                    visual: false,
+                    screenshots: Vec::new(),
+                    no_screenshots: None,
+                    failed_reviews: 0,
                 },
             ],
         };

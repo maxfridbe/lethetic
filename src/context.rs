@@ -65,6 +65,28 @@ fn estimate_message_tokens(message: &Message) -> usize {
     structured_tokens.max(provider_tokens)
 }
 
+/// The `<think>` reasoning in an assistant message as it was streamed.
+pub(crate) fn thinking_of(content: &str) -> Option<String> {
+    let mut thinking = Vec::new();
+    let mut rest = content;
+    while let Some((_, after)) = rest.split_once("<think>") {
+        let (block, next) = after.split_once("</think>").unwrap_or((after, ""));
+        if !block.trim().is_empty() {
+            thinking.push(block.trim());
+        }
+        rest = next;
+    }
+    (!thinking.is_empty()).then(|| thinking.join("\n\n"))
+}
+
+/// What the reasoning adds to `estimate_message_tokens`.
+fn thinking_tokens(message: &Message) -> usize {
+    if message.role != "assistant" || message.provider_content.is_some() {
+        return 0;
+    }
+    thinking_of(&message.content).map_or(0, |thinking| estimate_tokens(&thinking))
+}
+
 pub(crate) fn format_gemma4_call(name: &str, args: &serde_json::Value) -> String {
     let args_str = if let Some(obj) = args.as_object() {
         obj.iter()
@@ -315,6 +337,10 @@ pub struct ContextManager {
     /// Low-water mark a compaction trims history down to (see `compact`).
     /// `None`: 11/16 of `max_tokens` (55% of the window at the 80% budget).
     pub(crate) compact_target_tokens: Option<usize>,
+    /// Send earlier `<think>` reasoning back to the model. Without it a model
+    /// cannot see what it worked out one tool call ago and designs the same
+    /// step again every turn.
+    pub(crate) replay_thinking: bool,
     pub(crate) messages: Vec<Message>,
     pub(crate) system_prompt: Option<String>,
     pub(crate) cwd: String,
@@ -334,6 +360,7 @@ impl ContextManager {
             background_summary: None,
             max_tokens,
             compact_target_tokens: None,
+            replay_thinking: false,
             messages: Vec::new(),
             system_prompt,
             cwd: ".".to_string(),
@@ -360,6 +387,10 @@ impl ContextManager {
 
     /// Set the low-water mark compaction trims history down to. Clamped
     /// below the input budget so compaction always leaves room to grow.
+    pub fn set_replay_thinking(&mut self, replay: bool) {
+        self.replay_thinking = replay;
+    }
+
     pub fn set_compact_target_tokens(&mut self, tokens: usize) {
         self.compact_target_tokens = Some(tokens);
     }
@@ -920,7 +951,48 @@ impl ContextManager {
     }
 
     fn history_tokens(&self) -> usize {
-        self.messages.iter().map(estimate_message_tokens).sum()
+        self.message_costs().iter().sum()
+    }
+
+    /// Estimated size of each message as it is sent.
+    fn message_costs(&self) -> Vec<usize> {
+        let sent_from = self.thinking_sent_from();
+        self.messages
+            .iter()
+            .enumerate()
+            .map(|(index, message)| {
+                let tokens = estimate_message_tokens(message);
+                if index >= sent_from {
+                    tokens
+                } else {
+                    tokens.saturating_sub(thinking_tokens(message))
+                }
+            })
+            .collect()
+    }
+
+    /// Index of the first message whose reasoning is sent; everything before
+    /// it goes out without. Reasoning may take a quarter of the budget. Once
+    /// it takes more, the oldest is left out down to half of that, so the
+    /// index moves rarely and each request normally extends the previous one
+    /// (it depends only on the messages up to each point).
+    pub(crate) fn thinking_sent_from(&self) -> usize {
+        if !self.replay_thinking {
+            return self.messages.len();
+        }
+        let limit = self.max_tokens / 4;
+        let sizes: Vec<usize> = self.messages.iter().map(thinking_tokens).collect();
+        let (mut first, mut kept) = (0, 0_usize);
+        for (index, size) in sizes.iter().enumerate() {
+            kept = kept.saturating_add(*size);
+            if kept > limit {
+                while kept > limit / 2 && first <= index {
+                    kept -= sizes[first];
+                    first += 1;
+                }
+            }
+        }
+        first
     }
 
     /// (high water, low water) for the stored history: the input budget and
@@ -1021,13 +1093,8 @@ impl ContextManager {
         let costs: Vec<usize> = self
             .messages
             .iter()
-            .map(|message| {
-                if message.role == "system" {
-                    0
-                } else {
-                    estimate_message_tokens(message)
-                }
-            })
+            .zip(self.message_costs())
+            .map(|(message, cost)| if message.role == "system" { 0 } else { cost })
             .collect();
         // System messages stay, and so does the note this compaction leaves.
         let fixed: usize = self
@@ -1094,13 +1161,12 @@ impl ContextManager {
     fn elide_active_request_bulk(&mut self, usable: usize) {
         const KEEP_TAIL: usize = 6;
         const KEEP_CHARS: usize = 240;
-        let total = |messages: &[Message]| -> usize { messages.iter().map(estimate_message_tokens).sum() };
-        if total(&self.messages) <= usable {
+        if self.history_tokens() <= usable {
             return;
         }
         let end = self.messages.len().saturating_sub(KEEP_TAIL);
         for index in 0..end {
-            if total(&self.messages) <= usable {
+            if self.history_tokens() <= usable {
                 break;
             }
             let message = &mut self.messages[index];

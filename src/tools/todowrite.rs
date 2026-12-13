@@ -1,6 +1,7 @@
 use super::icons;
 use crate::client::StreamEvent;
 use crate::step_verify;
+use super::review_step::{self, Reviewing};
 use crate::todo_store::{TodoItem, TodoPriority, TodoSnapshot, TodoStatus, TodoStore};
 use crate::tools::{FunctionDefinition, Tool, ToolExecution};
 use serde_json::json;
@@ -11,7 +12,7 @@ pub fn get_definition() -> Tool {
         tool_type: "function".to_string(),
         function: FunctionDefinition {
             name: "todowrite".to_string(),
-            description: "Update the task todo list. Replaces the entire list with the provided todos. Use this to track your work: create tasks at the start, update status as you go, mark done when complete. Give every item you can a `check` command: when you mark the item completed the harness runs it, and the item becomes `verified` on exit 0 or goes back to in_progress with the output. Read back the current list by calling with the same todos.".to_string(),
+            description: "Update the task todo list. Replaces the entire list with the provided todos. Use this to track your work: create tasks at the start, update status as you go, mark done when complete. Give every item you can a `check` command: when you mark the item completed the harness runs it, and the item becomes `verified` on exit 0 or goes back to in_progress with the output. Set `visual` on every item that changes what the user sees: a check alone never verifies it; give `screenshots` of the finished state when you complete it, and an independent reviewer looks at them. Read back the current list by calling with the same todos.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -45,7 +46,20 @@ pub fn get_definition() -> Tool {
                                 },
                                 "notes": {
                                     "type": "string",
-                                    "description": "Set when you finish the item: decisions made, files changed, pitfalls; what the next steps need to know. Later steps may run in a new session that sees only this."
+                                    "description": "Required when you finish the item. The next step runs in a new session that sees only this, so write down what you found out, so that nobody has to look it up again: exact names, signatures and file:line (also in libraries), values and limits, commands that work, decisions, pitfalls. Facts, not 'understood the structure'."
+                                },
+                                "visual": {
+                                    "type": "boolean",
+                                    "description": "true when the item changes what the user sees on screen"
+                                },
+                                "screenshots": {
+                                    "type": "array",
+                                    "items": {"type": "string"},
+                                    "description": "For a visual item, when completing it: paths of up to 6 images of the running app, taken after the last change, that show the result in every view and window size the item names"
+                                },
+                                "no_screenshots": {
+                                    "type": "string",
+                                    "description": "Only when the app cannot be run here: why there are no screenshots"
                                 }
                             },
                             "required": ["id", "content", "status", "priority"]
@@ -77,27 +91,52 @@ pub fn get_ui_description(arguments: &serde_json::Value) -> String {
 pub async fn execute(todos: &serde_json::Value, cwd: &str) -> String {
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     execute_classified(
-        todos,
+        &json!({"todos": todos}),
         cwd,
         tokio_util::sync::CancellationToken::new(),
         &tx,
         std::time::Duration::from_secs(60),
+        None,
     )
     .await
     .output
 }
 
+/// Shorter notes than this say nothing a next step could use.
+const MIN_NOTES_CHARS: usize = 100;
+
+/// What to answer when an item is finished without notes for the steps that
+/// are still open: the next one starts without this conversation.
+pub(super) fn notes_request(item: &TodoItem, all: &[TodoItem]) -> Option<String> {
+    let open: Vec<&str> = all
+        .iter()
+        .filter(|other| other.id != item.id && other.status.is_open())
+        .map(|other| other.content.as_str())
+        .take(8)
+        .collect();
+    let written = item.notes.as_deref().unwrap_or("").trim().chars().count();
+    if open.is_empty() || written >= MIN_NOTES_CHARS {
+        return None;
+    }
+    Some(format!(
+        "NOT FINISHED: '{}' needs `notes` first. The next step starts in a new session that does not see this conversation, only the notes. Write down what you found out that these steps need, so that nobody has to look it up again: exact names, signatures and file:line (also in libraries), values and limits, commands that work, decisions, pitfalls. Then finish the item again. Still open:\n- {}",
+        item.id.as_deref().unwrap_or("?"),
+        open.join("\n- ")
+    ))
+}
+
 pub(super) async fn execute_classified(
-    todos: &serde_json::Value,
+    arguments: &serde_json::Value,
     cwd: &str,
     cancellation_token: tokio_util::sync::CancellationToken,
     tx: &tokio::sync::mpsc::UnboundedSender<StreamEvent>,
     check_timeout: std::time::Duration,
+    reviewing: Option<Reviewing<'_>>,
 ) -> ToolExecution {
     if cancellation_token.is_cancelled() {
         return ToolExecution::error("[Operation Cancelled by User]", cwd);
     }
-    let mut todos = match TodoStore::parse_todos(todos) {
+    let mut todos = match TodoStore::parse_todos(&arguments["todos"]) {
         Ok(todos) => todos,
         Err(error) => return ToolExecution::error(format!("ERROR: {error}"), cwd),
     };
@@ -142,6 +181,45 @@ pub(super) async fn execute_classified(
     if cancellation_token.is_cancelled() {
         return ToolExecution::error("[Operation Cancelled by User]", cwd);
     }
+    let was_finished = |id: &Option<String>, before: &TodoSnapshot| {
+        before
+            .todos
+            .iter()
+            .any(|item| item.id == *id && !item.status.is_open())
+    };
+    let before = match store.get() {
+        Ok(before) => before,
+        Err(error) => {
+            return ToolExecution::error(format!("ERROR: Could not read todos: {error}"), cwd);
+        }
+    };
+    let mut reports = Vec::new();
+    let mut failed = false;
+    if reviewing
+        .as_ref()
+        .is_some_and(|reviewing| reviewing.config.fresh_session_per_step())
+    {
+        for index in 0..todos.len() {
+            let mut item = todos[index].clone();
+            if !matches!(item.status, TodoStatus::Completed | TodoStatus::Verified)
+                || was_finished(&item.id, &before)
+            {
+                continue;
+            }
+            if item.notes.is_none() {
+                item.notes = before
+                    .todos
+                    .iter()
+                    .find(|stored| stored.id == item.id)
+                    .and_then(|stored| stored.notes.clone());
+            }
+            if let Some(request) = notes_request(&item, &todos) {
+                todos[index].status = TodoStatus::InProgress;
+                reports.push(request);
+                failed = true;
+            }
+        }
+    }
     let mut snapshot = match store.replace_current_from(todos, base.as_deref()) {
         Ok(snapshot) => snapshot,
         Err(error) => {
@@ -152,20 +230,73 @@ pub(super) async fn execute_classified(
         }
     };
 
-    let mut reports = kept_against_request(&asked, &snapshot);
+    reports.extend(kept_against_request(&asked, &snapshot));
     // Run the checks of the items that are now claimed to be done.
     let claimed: Vec<TodoItem> = snapshot
         .todos
         .iter()
-        .filter(|item| item.status == TodoStatus::Completed && item.check.is_some())
+        .filter(|item| item.status == TodoStatus::Completed)
         .cloned()
         .collect();
-    let mut failed = false;
+    let mut reviewing = reviewing;
     for item in claimed {
-        let check = item.check.as_deref().unwrap_or_default();
         let id = item.id.as_deref().unwrap_or("?");
-        let outcome =
-            step_verify::run_check(check, cwd, check_timeout, &cancellation_token, tx).await;
+        // A step that changes the screen is verified by a reviewer who looks
+        // at it; "it compiles" says nothing about that.
+        let visual = match &reviewing {
+            Some(reviewing) => review_step::changes_screen(&item, cwd, reviewing.config)
+                .await
+                .is_some(),
+            None => item.visual,
+        };
+        let again = was_finished(&item.id, &before);
+        if (visual && again) || (!visual && item.check.is_none()) {
+            continue;
+        }
+        let outcome = match &item.check {
+            Some(check) => Some(
+                step_verify::run_check(check, cwd, check_timeout, &cancellation_token, tx).await,
+            ),
+            None => None,
+        };
+        if visual && outcome.as_ref().is_none_or(|outcome| outcome.passed) {
+            let Some(reviewing) = reviewing.as_mut() else { continue };
+            if item.failed_reviews >= review_step::MAX_FAILED_REVIEWS {
+                reports.push(format!(
+                    "'{id}' stays unverified after {} failed reviews. Tell the user what the reviewer objected to.",
+                    item.failed_reviews
+                ));
+                continue;
+            }
+            if cancellation_token.is_cancelled() {
+                break;
+            }
+            let verdict = review_step::judge(
+                &store,
+                &item,
+                outcome.as_ref(),
+                "",
+                cwd,
+                cancellation_token.clone(),
+                tx.clone(),
+                Reviewing {
+                    task: reviewing.task,
+                    client: reviewing.client,
+                    config: reviewing.config,
+                    request_hook: reviewing.request_hook.clone(),
+                },
+            )
+            .await;
+            failed |= verdict.is_err();
+            reports.push(verdict.unwrap_or_else(|report| report));
+            match store.get() {
+                Ok(updated) => snapshot = updated,
+                Err(error) => reports.push(format!("ERROR: Could not read todos: {error}")),
+            }
+            continue;
+        }
+        let Some(outcome) = outcome else { continue };
+        let check = item.check.as_deref().unwrap_or_default();
         failed |= !outcome.passed;
         match store.record_verification(
             &item,
@@ -292,6 +423,21 @@ mod tests {
         assert_eq!(status(), TodoStatus::Verified);
     }
 
+    #[test]
+    fn notes_are_asked_for_while_other_items_are_open() {
+        let item = |id: &str, status, notes: Option<String>| TodoItem {
+            notes,
+            ..TodoItem::new(id, id, status, TodoPriority::Low)
+        };
+        let open = item("b", TodoStatus::Pending, None);
+        let done = item("c", TodoStatus::Completed, None);
+        let short = item("a", TodoStatus::Completed, Some("Understood structure.".to_string()));
+        assert!(notes_request(&short, &[short.clone(), open.clone()]).unwrap().contains("- b"));
+        assert_eq!(notes_request(&short, &[short.clone(), done]), None);
+        let full = item("a", TodoStatus::Completed, Some("fact ".repeat(30)));
+        assert_eq!(notes_request(&full, &[full.clone(), open]), None);
+    }
+
     #[tokio::test]
     async fn empty_proof_is_refused_and_missing_proof_is_named() {
         let dir = tempdir().unwrap();
@@ -355,11 +501,12 @@ mod tests {
         token.cancel();
 
         let result = execute_classified(
-            &json!([{"content": "never written", "status": "pending", "priority": "low"}]),
+            &json!({"todos": [{"content": "never written", "status": "pending", "priority": "low"}]}),
             dir.path().to_str().unwrap(),
             token,
             &tokio::sync::mpsc::unbounded_channel().0,
             std::time::Duration::from_secs(60),
+            None,
         )
         .await;
 

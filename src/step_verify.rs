@@ -29,7 +29,9 @@ Fail the step when:
 - something the step or the task's acceptance criteria ask for is missing, stubbed, faked or hard-coded;
 - the diff breaks existing behaviour, or removes or weakens a test or check to make it pass;
 - the check passed but does not prove the step, and the code shows the step is not done;
-- it does something the task puts out of scope.
+- it does something the task puts out of scope;
+- screenshots are attached and they do not show what the step asks for, or show something broken: text cut off or overlapping, elements missing, empty, touching, misaligned or outside the window, or far too small or wide.
+Look at every attached screenshot before you decide, and say in one line what each one really shows. process_image opens a screenshot again in more detail. Never pass something because you could not see it: name it as unproven and fail the step if the step depends on it. Motion and gestures do not show in a still picture; read the code for those.
 Do not fail it for style, or for work that belongs to another step.
 
 Finish with a short report: one line per finding with file:line and what is wrong. The last line must be exactly one of:
@@ -51,7 +53,119 @@ pub const REVIEW_TOOLS: &[&str] = &[
     "search_text",
     "glob",
     "find_symbol",
+    "process_image",
 ];
+
+/// Extensions of files that describe a user interface.
+const SCREEN_EXTENSIONS: &[&str] = &[
+    "css", "scss", "sass", "less", "html", "jsx", "tsx", "vue", "svelte", "qml", "xaml", "ui",
+];
+const CODE_EXTENSIONS: &[&str] = &[
+    "rs", "js", "ts", "py", "kt", "java", "swift", "dart", "cs", "go", "c", "cc", "cpp", "h",
+];
+/// Words in the path of a source file that draws something.
+const SCREEN_WORDS: &[&str] = &[
+    "ui", "gui", "view", "views", "screen", "screens", "widget", "widgets", "theme", "style",
+    "styles", "dialog",
+];
+const MAX_SCREENSHOTS: usize = 6;
+
+/// Whether a changed file probably changes what the user sees.
+pub fn is_screen_file(path: &str) -> bool {
+    let path = path.to_ascii_lowercase();
+    let mut words = path.split(|c: char| !c.is_ascii_alphanumeric());
+    if words.clone().any(|word| matches!(word, "test" | "tests" | "spec" | "docs")) {
+        return false;
+    }
+    let extension = path.rsplit_once('.').map_or("", |(_, extension)| extension);
+    SCREEN_EXTENSIONS.contains(&extension)
+        || (CODE_EXTENSIONS.contains(&extension) && words.any(|word| SCREEN_WORDS.contains(&word)))
+}
+
+/// The files that changed since `base` and probably change the screen.
+pub async fn changed_screen_files(cwd: &str, base: &str) -> Vec<String> {
+    let Some(base) = resolve_base(cwd, base).await else {
+        return Vec::new();
+    };
+    let changed = git(
+        cwd,
+        &["diff", "--name-only", "--relative", "--no-ext-diff", &base, "--", ".", NOT_OURS],
+    )
+    .await
+    .unwrap_or_default();
+    let new = git(cwd, &["ls-files", "--others", "--exclude-standard", "--", ".", NOT_OURS])
+        .await
+        .unwrap_or_default();
+    changed
+        .lines()
+        .chain(new.lines())
+        .filter(|path| is_screen_file(path))
+        .map(str::to_string)
+        .collect()
+}
+
+/// What the reviewer of a step that changes the screen gets to see.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Pictures {
+    /// The step does not change the screen.
+    NotNeeded,
+    /// Path and image marker of each screenshot.
+    Attached(Vec<(String, String)>),
+    /// Why there are none.
+    Missing(String),
+}
+
+/// Checks and attaches the screenshots of an item: each must be a readable
+/// image made after the last change to the interface. `Err` tells the model
+/// what to do.
+pub fn attach_screenshots(
+    item: &TodoItem,
+    cwd: &str,
+    screen_files: &[String],
+) -> Result<Pictures, String> {
+    let id = item.id.as_deref().unwrap_or("?");
+    if item.screenshots.is_empty() {
+        return match item.no_screenshots.as_deref().map(str::trim) {
+            Some(reason) if !reason.is_empty() => Ok(Pictures::Missing(reason.to_string())),
+            _ => Err(format!(
+                "'{id}' changes what the user sees, so a build or test does not prove it. Run the app, put it in the state this step changes, save screenshots and look at them yourself. Then complete the item again with their paths in `screenshots` (one per view or window size the step names). An independent reviewer will look at them. Only if the app cannot be run here, give the reason in `no_screenshots` instead."
+            )),
+        };
+    }
+    if item.screenshots.len() > MAX_SCREENSHOTS {
+        return Err(format!(
+            "'{id}' names {} screenshots; choose the {MAX_SCREENSHOTS} that show the step best.",
+            item.screenshots.len()
+        ));
+    }
+    let modified = |path: &str| {
+        std::fs::metadata(std::path::Path::new(cwd).join(path)).and_then(|meta| meta.modified())
+    };
+    let last_change = screen_files
+        .iter()
+        .filter_map(|file| modified(file).ok().map(|time| (time, file)))
+        .max();
+    // The reviewer resolves images against the process's own directory.
+    let store = std::env::current_dir().map_err(|error| error.to_string())?;
+    let mut attached = Vec::new();
+    for path in &item.screenshots {
+        let path = path.trim();
+        let taken = modified(path)
+            .map_err(|error| format!("The screenshot {path} cannot be read: {error}"))?;
+        if let Some((changed, file)) = &last_change
+            && taken < *changed
+        {
+            return Err(format!(
+                "The screenshot {path} is older than the last change to {file}, so it does not show the current state. Rebuild, take it again and complete '{id}' again."
+            ));
+        }
+        let full = std::path::Path::new(cwd).join(path);
+        let (marker, _, _) = crate::images::attach_file(&store, &full.to_string_lossy())
+            .map_err(|error| format!("The screenshot {path} is not usable: {error}"))?;
+        attached.push((path.to_string(), marker));
+    }
+    Ok(Pictures::Attached(attached))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckOutcome {
@@ -192,6 +306,7 @@ pub fn review_prompt(
     check: Option<&CheckOutcome>,
     diff: &str,
     focus: &str,
+    pictures: &Pictures,
 ) -> String {
     let mut prompt = String::from("Review one finished step.\n\n<task>\n");
     prompt.push_str(if task.trim().is_empty() {
@@ -213,6 +328,22 @@ pub fn review_prompt(
         _ => prompt.push_str("\n<check>\nThe step has no check command.\n</check>\n"),
     }
     prompt.push_str(&format!("\n<changes>\n{diff}\n</changes>\n"));
+    match pictures {
+        Pictures::NotNeeded => {}
+        Pictures::Missing(reason) => prompt.push_str(&format!(
+            "\nThe step changes the screen, but there are no screenshots. The implementer's reason: {reason}\nFail the step if that reason is not true or not good enough.\n"
+        )),
+        Pictures::Attached(pictures) => {
+            prompt.push_str("\nScreenshots the implementer took of the finished step (attached in this order):\n");
+            for (index, (path, marker)) in pictures.iter().enumerate() {
+                let copy = pictures[..index].iter().position(|(_, other)| other == marker);
+                let copy = copy.map_or(String::new(), |first| {
+                    format!(" (the same picture as number {})", first + 1)
+                });
+                prompt.push_str(&format!("{}. {path}{copy} {marker}\n", index + 1));
+            }
+        }
+    }
     if !focus.trim().is_empty() {
         prompt.push_str(&format!(
             "\nThe implementer asks you to look at: {}\n",
@@ -310,6 +441,16 @@ mod tests {
     }
 
     #[test]
+    fn screen_files_are_recognised_by_path() {
+        for path in ["src/calendar_ui.rs", "web/index.html", "src/ui/todos.rs", "app/Main.TSX", "a/theme.rs"] {
+            assert!(is_screen_file(path), "{path}");
+        }
+        for path in ["src/build.rs", "src/review.rs", "docs/a.html", "tests/ui_test.rs", "ui/README.md"] {
+            assert!(!is_screen_file(path), "{path}");
+        }
+    }
+
+    #[test]
     fn vacuous_checks_are_recognised() {
         for check in ["true", " : ", "exit 0", "echo done", "cargo test || true", "make; true"] {
             assert!(check_is_vacuous(check), "{check}");
@@ -354,7 +495,7 @@ mod tests {
             passed: true,
             report: "EXIT_CODE: 0".to_string(),
         };
-        let prompt = review_prompt("Deliverable: x", &item, Some(&outcome), "+flag", "");
+        let prompt = review_prompt("Deliverable: x", &item, Some(&outcome), "+flag", "", &Pictures::NotNeeded);
         for part in ["Deliverable: x", "add the flag", "cargo test flag", "EXIT_CODE: 0", "+flag"] {
             assert!(prompt.contains(part), "{part}");
         }

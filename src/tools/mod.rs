@@ -800,8 +800,15 @@ fn execute_dispatch<'a>(
             "restate_task" => (restate_task::format(arguments), cwd.to_string()),
             "apply_patch" => {
                 let file_path = arguments["file_path"].as_str().unwrap_or("");
-                let old_content = arguments["old_content"].as_str().unwrap_or("");
-                let new_content = arguments["new_content"].as_str().unwrap_or("");
+                // Models mix these names up with the other edit tools'.
+                let text = |name: &str, alias: &str| {
+                    arguments[name]
+                        .as_str()
+                        .or_else(|| arguments[alias].as_str())
+                        .unwrap_or("")
+                };
+                let old_content = text("old_content", "old_string");
+                let new_content = text("new_content", "new_string");
                 return apply_patch::execute_classified(
                     file_path,
                     old_content,
@@ -909,13 +916,22 @@ fn execute_dispatch<'a>(
                 };
             }
             "todowrite" => {
-                let todos = &arguments["todos"];
                 return todowrite::execute_classified(
-                    todos,
+                    arguments,
                     cwd,
                     cancellation_token,
                     &tx,
                     config.check_timeout(),
+                    // Only the run loop supplies the task; a sub-agent cannot
+                    // start reviewers.
+                    arguments[INTERNAL_TASK_KEY]
+                        .as_str()
+                        .map(|task| review_step::Reviewing {
+                            task,
+                            client,
+                            config,
+                            request_hook: request_hook.clone(),
+                        }),
                 )
                 .await;
             }
@@ -1142,6 +1158,8 @@ mod tests {
             auto_continue: None,
             auto_continue_max: None,
             fresh_session_per_step: None,
+            replay_thinking: None,
+            review_screen_steps: None,
             check_timeout_secs: None,
             review_model: None,
             review_server: None,

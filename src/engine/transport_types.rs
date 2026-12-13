@@ -54,6 +54,9 @@ pub struct Message {
     pub tool_result_is_error: bool,
     /// Provider-native assistant blocks that must be replayed unchanged.
     pub provider_content: Option<Vec<Value>>,
+    /// Earlier reasoning of an assistant turn, replayed to servers whose chat
+    /// format keeps it (see `ContextManager::replay_thinking`).
+    pub thinking: Option<String>,
 }
 
 impl Message {
@@ -81,6 +84,7 @@ impl Message {
             tool_calls: Vec::new(),
             tool_result_is_error: false,
             provider_content: None,
+            thinking: None,
         }
     }
 
@@ -100,6 +104,7 @@ impl Message {
             tool_calls,
             tool_result_is_error: false,
             provider_content,
+            thinking: None,
         }
     }
 
@@ -119,6 +124,7 @@ impl Message {
             tool_calls: Vec::new(),
             tool_result_is_error: is_error,
             provider_content: None,
+            thinking: None,
         }
     }
 
@@ -130,6 +136,7 @@ impl Message {
             tool_calls: Vec::new(),
             tool_result_is_error: false,
             provider_content: None,
+            thinking: None,
         }
     }
 }

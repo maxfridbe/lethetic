@@ -125,3 +125,127 @@ async fn a_failing_check_is_reported_without_asking_the_reviewer() {
     assert_eq!(item.status, TodoStatus::InProgress);
     assert!(bodies.is_empty());
 }
+
+/// Runs todowrite the way the run loop does, in a repository with one
+/// uncommitted change to an interface file.
+struct Screen {
+    dir: tempfile::TempDir,
+    config: Config,
+    seen: Arc<Mutex<Vec<Value>>>,
+}
+
+impl Screen {
+    fn new(reply: &'static str) -> Self {
+        let (url, seen) = provider(reply);
+        let dir = tempfile::tempdir().unwrap();
+        let script = "git init -q && mkdir src && echo a > src/ui.rs && git add -A && git -c user.name=t -c user.email=t@t commit -qm start";
+        let status = std::process::Command::new("sh")
+            .args(["-c", script])
+            .current_dir(dir.path())
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let config = Config {
+            server_url: url,
+            model: "worker-model".to_string(),
+            context_size: 100_000,
+            connection_kind: ConnectionKind::OpenAiChatCompletions,
+            provider_retries: Some(0),
+            enable_image_processing_tool: true,
+            ..Default::default()
+        };
+        Self { dir, config, seen }
+    }
+
+    async fn set(&self, mut item: Value) -> ToolExecution {
+        for (key, value) in [("id", "a"), ("content", "widen the card"), ("priority", "high"), ("check", "echo built | cat")] {
+            item[key] = json!(value);
+        }
+        let mut arguments = json!({"todos": [item], "description": "d", "tool_call_id": "t"});
+        arguments[INTERNAL_TASK_KEY] = json!("make it wide");
+        let runtime = lethetic::tool_runtime::ToolRuntime::interactive(self.dir.path());
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        lethetic::tools::execute_with_runtime(
+            &runtime,
+            "todowrite",
+            &arguments,
+            ToolContext {
+                cwd: self.dir.path().to_str().unwrap(),
+                cancellation_token: tokio_util::sync::CancellationToken::new(),
+                tx,
+                client: &reqwest::Client::new(),
+                config: &self.config,
+            },
+        )
+        .await
+    }
+
+    fn status(&self) -> TodoStatus {
+        TodoStore::open(self.dir.path()).unwrap().get().unwrap().todos[0].status
+    }
+
+    fn edit(&self) {
+        std::fs::write(self.dir.path().join("src/ui.rs"), "b").unwrap();
+    }
+
+    fn screenshot(&self) {
+        image::RgbImage::new(64, 32).save(self.dir.path().join("shot.png")).unwrap();
+    }
+
+    fn requests(&self) -> usize {
+        self.seen.lock().unwrap().len()
+    }
+}
+
+#[tokio::test]
+async fn a_build_does_not_verify_a_screen_change_but_a_reviewer_with_screenshots_does() {
+    let screen = Screen::new("the card is wide\nVERDICT: PASS");
+    assert!(!screen.set(json!({"status": "in_progress"})).await.is_error);
+    screen.edit();
+    // The check passes, yet the item is refused: nobody has seen it.
+    let refused = screen.set(json!({"status": "completed"})).await;
+    assert!(refused.is_error && refused.output.contains("screenshots"), "{}", refused.output);
+    assert_eq!((screen.status(), screen.requests()), (TodoStatus::InProgress, 0));
+    // A picture from before the change does not count.
+    screen.screenshot();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    screen.edit();
+    let stale = screen.set(json!({"status": "completed", "screenshots": ["shot.png"]})).await;
+    assert!(stale.output.contains("older than the last change"), "{}", stale.output);
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    screen.screenshot();
+    let passed = screen.set(json!({"status": "completed"})).await;
+    assert!(!passed.is_error && passed.output.contains("REVIEW PASSED"), "{}", passed.output);
+    assert_eq!((screen.status(), screen.requests()), (TodoStatus::Verified, 1));
+    let body = screen.seen.lock().unwrap()[0].to_string();
+    assert!(body.contains("image_url") && body.contains("data:image/png"), "{}", &body[..body.len().min(3000)]);
+    assert!(body.contains("process_image"));
+    // Sending the finished item again does not review it again.
+    screen.set(json!({"status": "completed"})).await;
+    assert_eq!((screen.status(), screen.requests()), (TodoStatus::Verified, 1));
+}
+
+#[tokio::test]
+async fn reviews_of_a_screen_change_stop_after_three_rejections() {
+    let screen = Screen::new("cut off\nVERDICT: FAIL");
+    screen.set(json!({"status": "in_progress", "visual": true})).await;
+    for round in 1..=3 {
+        let failed = screen.set(json!({"status": "completed", "no_screenshots": "no display"})).await;
+        assert!(failed.is_error && failed.output.contains("REVIEW FAILED"), "{}", failed.output);
+        assert_eq!((screen.status(), screen.requests()), (TodoStatus::InProgress, round));
+    }
+    let given_up = screen.set(json!({"status": "completed"})).await;
+    assert!(given_up.output.contains("stays unverified"), "{}", given_up.output);
+    assert_eq!((screen.status(), screen.requests()), (TodoStatus::Completed, 3));
+}
+
+#[tokio::test]
+async fn the_setting_turns_screen_reviews_off() {
+    let mut screen = Screen::new("VERDICT: PASS");
+    screen.config.review_screen_steps = Some(false);
+    screen.set(json!({"status": "in_progress", "visual": true})).await;
+    screen.edit();
+    assert!(screen.set(json!({"status": "completed"})).await.output.contains("CHECK PASSED"));
+    assert_eq!((screen.status(), screen.requests()), (TodoStatus::Verified, 0));
+}

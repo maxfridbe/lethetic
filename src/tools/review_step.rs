@@ -8,7 +8,7 @@ use super::icons;
 use super::task::{SubagentTimeouts, execute_with_hook_and_timeouts};
 use crate::client::StreamEvent;
 use crate::config::Config;
-use crate::step_verify;
+use crate::step_verify::{self, Pictures};
 use crate::todo_store::{TodoItem, TodoSnapshot, TodoStatus, TodoStore};
 use crate::tools::{FunctionDefinition, Tool, ToolExecution};
 use serde_json::json;
@@ -18,13 +18,15 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 const REVIEW_TIMEOUT: Duration = Duration::from_secs(900);
+/// After this many rejections an item is no longer reviewed by itself.
+pub(super) const MAX_FAILED_REVIEWS: u32 = 3;
 
 pub fn get_definition() -> Tool {
     Tool {
         tool_type: "function".to_string(),
         function: FunctionDefinition {
             name: "review_step".to_string(),
-            description: "Have a finished todo item reviewed by an independent agent. It sees the task, the item, the diff since the item was started and the output of the item's check, not this conversation. PASS makes the item `verified`; FAIL puts it back to in_progress with the findings. Use it for items without a check and for items where a passing check does not prove enough.".to_string(),
+            description: "Have a finished todo item reviewed by an independent agent. It sees the task, the item, the diff since the item was started and the output of the item's check, not this conversation. PASS makes the item `verified`; FAIL puts it back to in_progress with the findings. Use it for items without a check and for items where a passing check does not prove enough. An item that changes what the user sees needs its `screenshots` set first (todowrite); its review starts by itself when you complete it.".to_string(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -73,6 +75,15 @@ fn find_item(snapshot: &TodoSnapshot, id: &str) -> Result<TodoItem, String> {
     }
 }
 
+/// What a review needs besides the item.
+pub(super) struct Reviewing<'a> {
+    /// The confirmed contract and the user's words.
+    pub task: &'a str,
+    pub client: &'a reqwest::Client,
+    pub config: &'a Config,
+    pub request_hook: Option<crate::client::RequestStartedHook>,
+}
+
 pub(super) async fn execute_classified(
     arguments: &serde_json::Value,
     cwd: &str,
@@ -82,7 +93,13 @@ pub(super) async fn execute_classified(
     config: &Config,
     request_hook: Option<crate::client::RequestStartedHook>,
 ) -> ToolExecution {
-    match review(arguments, cwd, cancellation, tx, client, config, request_hook).await {
+    let reviewing = Reviewing {
+        task: arguments[super::INTERNAL_TASK_KEY].as_str().unwrap_or(""),
+        client,
+        config,
+        request_hook,
+    };
+    match review(arguments, cwd, cancellation, tx, reviewing).await {
         Ok(output) => ToolExecution::success(output, cwd),
         Err(output) => ToolExecution::error(output, cwd),
     }
@@ -93,20 +110,23 @@ async fn review(
     cwd: &str,
     cancellation: CancellationToken,
     tx: mpsc::UnboundedSender<StreamEvent>,
-    client: &reqwest::Client,
-    config: &Config,
-    request_hook: Option<crate::client::RequestStartedHook>,
+    reviewing: Reviewing<'_>,
 ) -> Result<String, String> {
     let id = arguments["todo_id"].as_str().unwrap_or("").trim();
     let error = |error: &dyn std::fmt::Display| format!("ERROR: {error}");
     let store = TodoStore::open(Path::new(cwd)).map_err(|e| error(&e))?;
-    let item = find_item(&store.get().map_err(|e| error(&e))?, id).map_err(|e| error(&e))?;
-    let reviewer = config.for_reviewer().map_err(|e| error(&e))?;
+    let snapshot = store.get().map_err(|e| error(&e))?;
+    let item = find_item(&snapshot, id).map_err(|e| error(&e))?;
+    if reviewing.config.fresh_session_per_step()
+        && let Some(request) = super::todowrite::notes_request(&item, &snapshot.todos)
+    {
+        return Err(request);
+    }
 
     let mut check = None;
     if let Some(command) = &item.check {
-        let outcome =
-            step_verify::run_check(command, cwd, config.check_timeout(), &cancellation, &tx).await;
+        let timeout = reviewing.config.check_timeout();
+        let outcome = step_verify::run_check(command, cwd, timeout, &cancellation, &tx).await;
         if cancellation.is_cancelled() {
             return Err("[Operation Cancelled by User]".to_string());
         }
@@ -122,6 +142,57 @@ async fn review(
         }
         check = Some(outcome);
     }
+    let focus = arguments["focus"].as_str().unwrap_or("");
+    judge(&store, &item, check.as_ref(), focus, cwd, cancellation, tx, reviewing).await
+}
+
+/// Whether the item changes what the user sees, and the files that say so.
+pub(super) async fn changes_screen(
+    item: &TodoItem,
+    cwd: &str,
+    config: &Config,
+) -> Option<Vec<String>> {
+    if !config.review_screen_steps() {
+        return None;
+    }
+    let files =
+        step_verify::changed_screen_files(cwd, item.base.as_deref().unwrap_or_default()).await;
+    (item.visual || !files.is_empty()).then_some(files)
+}
+
+/// Asks the reviewer about an item whose check (if any) has passed and
+/// records the verdict.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn judge(
+    store: &TodoStore,
+    item: &TodoItem,
+    check: Option<&step_verify::CheckOutcome>,
+    focus: &str,
+    cwd: &str,
+    cancellation: CancellationToken,
+    tx: mpsc::UnboundedSender<StreamEvent>,
+    reviewing: Reviewing<'_>,
+) -> Result<String, String> {
+    let id = item.id.as_deref().unwrap_or("?");
+    let error = |error: &dyn std::fmt::Display| format!("ERROR: {error}");
+    let reviewer = reviewing.config.for_reviewer().map_err(|e| error(&e))?;
+    let pictures = match changes_screen(item, cwd, reviewing.config).await {
+        None => Pictures::NotNeeded,
+        Some(_) if !reviewer.enable_image_processing_tool => {
+            Pictures::Missing("image processing is switched off in the settings".to_string())
+        }
+        Some(files) => match step_verify::attach_screenshots(item, cwd, &files) {
+            Ok(pictures) => pictures,
+            Err(request) => {
+                store
+                    .record_verification(item, false, "")
+                    .map_err(|e| error(&e))?;
+                return Err(format!(
+                    "NOT VERIFIED: '{id}' is in_progress again.\n{request}"
+                ));
+            }
+        },
+    };
 
     // Leave the reviewer most of its window for reading code (about 4 bytes
     // per token, a quarter of the window for the diff).
@@ -131,13 +202,8 @@ async fn review(
         reviewer.input_token_budget(),
     )
     .await;
-    let prompt = step_verify::review_prompt(
-        arguments[super::INTERNAL_TASK_KEY].as_str().unwrap_or(""),
-        &item,
-        check.as_ref(),
-        &diff,
-        arguments["focus"].as_str().unwrap_or(""),
-    );
+    let prompt =
+        step_verify::review_prompt(reviewing.task, item, check, &diff, focus, &pictures);
     let _ = tx.send(StreamEvent::ToolProgress(format!(
         "Reviewing '{id}' with {}",
         reviewer.model
@@ -146,9 +212,9 @@ async fn review(
         &prompt,
         cancellation,
         tx,
-        client,
+        reviewing.client,
         &reviewer,
-        request_hook,
+        reviewing.request_hook,
         SubagentTimeouts {
             execution: REVIEW_TIMEOUT,
             containment: Duration::from_secs(30),
@@ -157,7 +223,7 @@ async fn review(
     .await;
     if result.is_error {
         return Err(format!(
-            "ERROR: the review of '{id}' did not finish, so it is not verified: {}",
+            "ERROR: the review of '{id}' did not finish, so it is not verified. Call review_step to try again: {}",
             result.output
         ));
     }
@@ -166,30 +232,43 @@ async fn review(
         .to_string();
     let Some(passed) = step_verify::parse_verdict(&report) else {
         return Err(format!(
-            "ERROR: the reviewer gave no verdict, so '{id}' is not verified. Its report:\n{report}"
+            "ERROR: the reviewer gave no verdict, so '{id}' is not verified. Call review_step to try again. Its report:\n{report}"
         ));
     };
+    if !passed {
+        let snapshot = store.record_failed_review(item).map_err(|e| error(&e))?;
+        let failed = snapshot
+            .todos
+            .iter()
+            .find(|stored| stored.id == item.id)
+            .map_or(1, |stored| stored.failed_reviews);
+        let advice = if failed >= MAX_FAILED_REVIEWS {
+            "It has now failed several reviews. Fix what is really wrong; if you disagree with the rest, complete the item: it stays unverified, and you must tell the user what the reviewer objected to."
+        } else {
+            "Fix the findings, then complete it again. If a finding is wrong, say why in `notes`."
+        };
+        return Err(format!(
+            "REVIEW FAILED: '{id}' is in_progress again. {advice}\n\n{report}"
+        ));
+    }
+    let seen = match &pictures {
+        Pictures::NotNeeded => String::new(),
+        Pictures::Attached(pictures) => format!("; {} screenshots seen", pictures.len()),
+        Pictures::Missing(reason) => format!("; NO screenshots: {reason}"),
+    };
+    let checked = item
+        .check
+        .as_ref()
+        .map(|check| format!("; check passed: {check}"))
+        .unwrap_or_default();
     store
         .record_verification(
-            &item,
-            passed,
-            &format!(
-                "review passed ({}){}",
-                reviewer.model,
-                item.check
-                    .as_ref()
-                    .map(|check| format!("; check passed: {check}"))
-                    .unwrap_or_default()
-            ),
+            item,
+            true,
+            &format!("review passed ({}){seen}{checked}", reviewer.model),
         )
         .map_err(|e| error(&e))?;
-    if passed {
-        Ok(format!("REVIEW PASSED: '{id}' is verified.\n\n{report}"))
-    } else {
-        Err(format!(
-            "REVIEW FAILED: '{id}' is in_progress again. Fix the findings, then review it again. If a finding is wrong, say why in `focus`.\n\n{report}"
-        ))
-    }
+    Ok(format!("REVIEW PASSED: '{id}' is verified.\n\n{report}"))
 }
 
 #[cfg(test)]
@@ -226,8 +305,12 @@ mod tests {
                 .map(|tool| tool.function.name)
                 .collect();
         names.sort();
-        let mut expected: Vec<String> =
-            step_verify::REVIEW_TOOLS.iter().map(|n| n.to_string()).collect();
+        // Pictures only when image processing is on.
+        let mut expected: Vec<String> = step_verify::REVIEW_TOOLS
+            .iter()
+            .filter(|name| **name != "process_image")
+            .map(|n| n.to_string())
+            .collect();
         expected.sort();
         assert_eq!(names, expected);
         for name in ["run_shell_command", "write_file", "review_step", "web_fetch", "todowrite"] {

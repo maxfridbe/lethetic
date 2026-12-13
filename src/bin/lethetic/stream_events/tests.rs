@@ -1002,6 +1002,10 @@ async fn announce_only_stop_auto_continues_until_the_limit_then_stops() {
             notes: None,
             base: None,
             evidence: None,
+            visual: false,
+            screenshots: Vec::new(),
+            no_screenshots: None,
+            failed_reviews: 0,
         }],
     });
     let (tx, _rx) = mpsc::unbounded_channel();
@@ -1051,6 +1055,10 @@ async fn a_final_answer_or_a_question_is_not_auto_continued() {
             notes: None,
             base: None,
             evidence: None,
+            visual: false,
+            screenshots: Vec::new(),
+            no_screenshots: None,
+            failed_reviews: 0,
         }],
     });
     let (tx, _rx) = mpsc::unbounded_channel();
@@ -1089,6 +1097,10 @@ async fn a_loop_cut_auto_continues_unless_the_user_stopped() {
                 notes: None,
                 base: None,
                 evidence: None,
+                visual: false,
+                screenshots: Vec::new(),
+                no_screenshots: None,
+                failed_reviews: 0,
             }],
         });
         let (tx, _rx) = mpsc::unbounded_channel();

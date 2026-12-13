@@ -615,6 +615,16 @@ pub struct Config {
     /// history. Default on. See [`crate::step_handoff`].
     #[serde(default)]
     pub fresh_session_per_step: Option<bool>,
+    /// Send the model's earlier reasoning back with each request (see
+    /// `ContextManager::replay_thinking`). Default: on for models of the
+    /// `qwen3` parser, whose chat format keeps it, off otherwise.
+    #[serde(default)]
+    pub replay_thinking: Option<bool>,
+    /// A todo item that changes what the user sees on screen is verified only
+    /// by `review_step` with screenshots, never by its check alone, and the
+    /// review starts by itself when the item is completed. Default on.
+    #[serde(default)]
+    pub review_screen_steps: Option<bool>,
     /// Longest run of a todo item's check command, in seconds (default 1800).
     #[serde(default)]
     pub check_timeout_secs: Option<u64>,
@@ -658,6 +668,19 @@ impl Config {
     /// Whether each verified step is followed by a new session (default on).
     pub fn fresh_session_per_step(&self) -> bool {
         self.fresh_session_per_step.unwrap_or(true)
+    }
+
+    pub fn review_screen_steps(&self) -> bool {
+        self.review_screen_steps.unwrap_or(true)
+    }
+
+    /// Whether earlier reasoning goes back to the model. Only Chat Completions
+    /// servers take it this way; the Claude proxy has its own signed replay.
+    pub fn replay_thinking(&self) -> bool {
+        self.active_connection_kind() == ConnectionKind::OpenAiChatCompletions
+            && self
+                .replay_thinking
+                .unwrap_or_else(|| self.active_parser() == "qwen3")
     }
 
     pub fn check_timeout(&self) -> std::time::Duration {

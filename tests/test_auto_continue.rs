@@ -107,6 +107,10 @@ fn workspace(status: TodoStatus) -> tempfile::TempDir {
             notes: None,
             base: None,
             evidence: None,
+            visual: false,
+            screenshots: Vec::new(),
+            no_screenshots: None,
+            failed_reviews: 0,
         }])
         .unwrap();
     dir

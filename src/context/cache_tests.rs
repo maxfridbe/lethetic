@@ -345,3 +345,43 @@ fn a_large_cached_file_is_not_repeated_in_the_working_context() {
     assert!(tail.contains("`widgets.rs` (omitted: too large"), "{tail}");
     assert!(tail.len() < api::WORKING_FILES_MAX_BYTES + 1_000, "{}", tail.len());
 }
+
+fn thinking_step(context: &mut ContextManager, id: &str, thinking: &str) {
+    let call: ToolCall = serde_json::from_value(serde_json::json!({
+        "id": id, "type": "function", "function": {"name": "t", "arguments": {}}
+    }))
+    .unwrap();
+    context.add_assistant_tool_call(&format!("<think>\n{thinking}\n</think>\nnext"), vec![call]);
+    context.add_tool_message(id.to_string(), "t", "ok");
+}
+
+#[test]
+fn earlier_reasoning_is_sent_within_a_limit_and_keeps_the_prefix() {
+    let mut context = ContextManager::new(20_000, Some("prompt".to_string()));
+    context.add_message("user", "go");
+    thinking_step(&mut context, "a", "the threshold is 6 px");
+    let sent = |context: &ContextManager| context.prepare_api_context().into_messages();
+    assert!(sent(&context).iter().all(|m| m.thinking.is_none()), "off by default");
+    let without = context.history_tokens();
+    context.set_replay_thinking(true);
+    let assistant = sent(&context)[2].clone();
+    assert_eq!(assistant.thinking.as_deref(), Some("the threshold is 6 px"));
+    assert_eq!(assistant.content.text().trim(), "next");
+    assert!(context.history_tokens() > without);
+
+    // 5000 tokens of reasoning fit; each step adds about 540.
+    let mut changed = 0;
+    let mut previous = sent(&context);
+    for step in 0..40 {
+        thinking_step(&mut context, &format!("s{step}"), &"why ".repeat(500));
+        let now = sent(&context);
+        let kept: usize = now.iter().filter_map(|m| m.thinking.as_ref()).map(String::len).sum();
+        assert!(estimate_byte_len_tokens(kept) <= 20_000 / 4, "{kept} at {step}");
+        assert!(now.iter().rev().find(|m| !m.tool_calls.is_empty()).unwrap().thinking.is_some());
+        if render(&previous) != render(&now[..previous.len()]) {
+            changed += 1;
+        }
+        previous = now;
+    }
+    assert!((1..=9).contains(&changed), "the prefix changes rarely: {changed} of 40");
+}

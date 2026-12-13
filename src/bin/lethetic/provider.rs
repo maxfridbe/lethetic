@@ -484,7 +484,7 @@ pub(crate) fn dispatch_auto_approved_tool(
             serde_json::Value::String(audit_tc_id),
         );
     }
-    if func_name == "review_step"
+    if matches!(func_name.as_str(), "review_step" | "todowrite")
         && let Some(arguments) = args.as_object_mut()
     {
         let task = app.task_statement();
