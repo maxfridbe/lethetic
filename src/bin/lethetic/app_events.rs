@@ -860,6 +860,18 @@ pub(crate) async fn handle_app_event_outcome(
                 app.should_redraw = true;
                 return AppEventControl::ContinueRunLoop;
             }
+            // A project with saved sessions starts on the session manager with
+            // no session. A prompt from the browser or --agentmode arrives
+            // without the terminal choosing one, and could not be journaled:
+            // start a new session for it, as the terminal does.
+            if !app.is_asking_user && app.current_session_dir.is_none() {
+                if let Err(error) = app.start_new_session_checked() {
+                    app.stop_reason = format!("✗ Could not start a session: {error}");
+                    app.should_redraw = true;
+                    return AppEventControl::ContinueRunLoop;
+                }
+                app.show_session_manager = false;
+            }
             if !prompt.starts_with(lethetic::background::NOTICE_PREFIX)
                 && !prompt.starts_with(lethetic::step_handoff::MESSAGE_PREFIX)
             {
@@ -1355,6 +1367,40 @@ mod tests {
             runtime.app.python_policy.persisted_source(),
             effective_source
         );
+    }
+
+    /// With saved sessions the app opens on the session manager without a
+    /// session; a browser or agentmode prompt must still be sent.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn prompt_without_a_chosen_session_starts_one() {
+        let mut config = Config {
+            server_url: "http://127.0.0.1:9/v1/chat/completions".to_string(),
+            context_size: 100_000,
+            ..Default::default()
+        };
+        let mut app = App::new(&config);
+        app.current_session_dir = None;
+        app.show_session_manager = true;
+        assert!(app.current_session_dir.is_none());
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut runtime = RuntimeContext::new(&mut app, &mut config, tx, RuntimeMode::Interactive);
+
+        runtime
+            .dispatch_app_event(AppEventOutcome::SendPrompt("hello".to_string()))
+            .await;
+
+        assert!(runtime.app.current_session_dir.is_some());
+        assert!(!runtime.app.show_session_manager);
+        assert!(runtime.app.is_processing, "{}", runtime.app.stop_reason);
+        assert!(
+            runtime
+                .app
+                .blocks
+                .iter()
+                .all(|block| !block.content.contains("durable session directory"))
+        );
+        runtime.cancellation_token.cancel();
     }
 
     #[tokio::test]
