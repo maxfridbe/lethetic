@@ -516,8 +516,11 @@ fn render_session_manager(f: &mut ratatui::Frame, app: &mut App) {
         &mut app.session_list_state,
     );
 
-    let help_text =
-        "(Enter) Resume | (C) Compact | (N) New | (D) Delete | (X) Wipe All | (Esc) Close";
+    let help_text = if app.pending_session_confirm.is_some() {
+        "Press the same key (or Y) again to confirm | any other key cancels"
+    } else {
+        "(Enter) Resume | (C) Compact | (N) New | (D) Delete | (X) Wipe All | (Esc) Close"
+    };
     f.render_widget(
         Paragraph::new(help_text)
             .block(

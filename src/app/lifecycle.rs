@@ -7,7 +7,7 @@ pub struct SessionSummary {
     pub session_id: String,
     pub display_name: Option<String>,
     pub fallback_label: String,
-    path: String,
+    pub(super) path: String,
     /// Estimated tokens in the context window at last save (0 when unknown).
     pub context_tokens: usize,
     /// Cumulative prompt/completion tokens reported across the session.

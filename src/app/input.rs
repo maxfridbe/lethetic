@@ -111,8 +111,19 @@ fn dispatch_input_layer(app: &mut App, key: event::KeyEvent, layer: InputLayer) 
 }
 
 pub fn handle_key(app: &mut App, key: event::KeyEvent) -> AppEventOutcome {
+    if !app.show_session_manager {
+        app.pending_session_confirm = None;
+    }
     if let Some(layer) = active_input_layer(app) {
-        return dispatch_input_layer(app, key, layer);
+        if layer == InputLayer::SessionManager && session_manager_yields_to_prompt(app, key) {
+            // No session is active, so this is a prompt being typed, not a
+            // command: close the manager and let the prompt take the key.
+            app.show_session_manager = false;
+            app.pending_session_confirm = None;
+            app.should_redraw = true;
+        } else {
+            return dispatch_input_layer(app, key, layer);
+        }
     }
     if handle_global_key(app, key) {
         return AppEventOutcome::Continue;
@@ -425,7 +436,42 @@ fn handle_session_name_key(app: &mut App, key: event::KeyEvent) -> AppEventOutco
     AppEventOutcome::Continue
 }
 
+/// With no active session the manager is only a start screen (it opens by
+/// itself in a project with saved sessions), so plain text typed there is a
+/// prompt, not a run of single-letter commands. Navigation keys (arrows, Enter,
+/// Esc) keep working; once a session is active, or the manager was opened on
+/// purpose by the user from a session, the letter commands apply.
+fn session_manager_yields_to_prompt(app: &App, key: event::KeyEvent) -> bool {
+    app.current_session_dir.is_none()
+        && matches!(key.code, KeyCode::Char(_))
+        && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
+}
+
 fn handle_session_manager_key(app: &mut App, key: event::KeyEvent) -> AppEventOutcome {
+    // A destructive key arms a confirmation; the same key again (or y) runs
+    // it, anything else cancels it.
+    if let Some(pending) = app.pending_session_confirm.take() {
+        app.should_redraw = true;
+        let confirmed = matches!(
+            (&pending, key.code),
+            (_, KeyCode::Char('y' | 'Y'))
+                | (SessionConfirm::Delete(_), KeyCode::Char('d' | 'D'))
+                | (SessionConfirm::Wipe, KeyCode::Char('x' | 'X'))
+        );
+        if confirmed {
+            return match pending {
+                SessionConfirm::Delete(id) => AppEventOutcome::DeleteSession(id),
+                SessionConfirm::Wipe => {
+                    app.show_session_manager = false;
+                    AppEventOutcome::WipeSessions
+                }
+            };
+        }
+        app.stop_reason = "Cancelled".to_string();
+        if key.code == KeyCode::Esc {
+            return AppEventOutcome::Continue;
+        }
+    }
     match key.code {
         KeyCode::Down | KeyCode::Char('j') => {
             let i = match app.session_list_state.selected() {
@@ -480,7 +526,10 @@ fn handle_session_manager_key(app: &mut App, key: event::KeyEvent) -> AppEventOu
                 && i < app.session_summaries.len()
             {
                 let session_id = app.session_summaries[i].session_id.clone();
-                return AppEventOutcome::DeleteSession(session_id);
+                app.stop_reason = format!(
+                    "Delete session {session_id}? Press D or Y again to confirm, any other key cancels"
+                );
+                app.pending_session_confirm = Some(SessionConfirm::Delete(session_id));
             }
         }
         KeyCode::Char('c') | KeyCode::Char('C') => {
@@ -498,10 +547,12 @@ fn handle_session_manager_key(app: &mut App, key: event::KeyEvent) -> AppEventOu
             }
         }
         KeyCode::Char('x') | KeyCode::Char('X') => {
-            app.show_session_manager = false;
-            return AppEventOutcome::WipeSessions;
+            app.stop_reason =
+                "Wipe ALL sessions? Press X or Y again to confirm, any other key cancels"
+                    .to_string();
+            app.pending_session_confirm = Some(SessionConfirm::Wipe);
         }
-        KeyCode::Esc if app.current_session_dir.is_some() => {
+        KeyCode::Esc => {
             app.show_session_manager = false;
         }
         _ => {}
@@ -1330,6 +1381,67 @@ mod tests {
 
         app.stop_esc_armed_at = Some(std::time::Instant::now() - DOUBLE_ESC_WINDOW * 2);
         assert_eq!(handle_key(&mut app, esc()), AppEventOutcome::Continue);
+    }
+
+    fn manager_app(with_session: bool) -> App {
+        let mut app = App::new(&Config::default());
+        app.session_summaries = vec![SessionSummary {
+            session_id: "abc".to_string(),
+            display_name: None,
+            fallback_label: "abc".to_string(),
+            path: String::new(),
+            context_tokens: 0,
+            input_tokens: 0,
+            output_tokens: 0,
+            estimated_cost_nanos: None,
+            details: String::new(),
+        }];
+        app.session_list_state.select(Some(0));
+        app.show_session_manager = true;
+        app.current_session_dir = with_session.then(|| "/nonexistent".to_string());
+        app
+    }
+
+    fn press(app: &mut App, c: char) -> AppEventOutcome {
+        handle_key(app, key(KeyCode::Char(c), KeyModifiers::empty()))
+    }
+
+    #[test]
+    fn destructive_manager_keys_need_a_second_press() {
+        let mut app = manager_app(true);
+        assert_eq!(press(&mut app, 'x'), AppEventOutcome::Continue);
+        assert!(app.show_session_manager);
+        assert_eq!(press(&mut app, 'x'), AppEventOutcome::WipeSessions);
+
+        let mut app = manager_app(true);
+        assert_eq!(press(&mut app, 'd'), AppEventOutcome::Continue);
+        assert_eq!(
+            press(&mut app, 'y'),
+            AppEventOutcome::DeleteSession("abc".to_string())
+        );
+
+        let mut app = manager_app(true);
+        press(&mut app, 'x');
+        assert_eq!(press(&mut app, 'j'), AppEventOutcome::Continue);
+        assert_eq!(press(&mut app, 'x'), AppEventOutcome::Continue);
+        assert!(app.pending_session_confirm.is_some(), "re-armed, not run");
+    }
+
+    #[test]
+    fn esc_always_closes_the_manager() {
+        let mut app = manager_app(false);
+        handle_key(&mut app, key(KeyCode::Esc, KeyModifiers::empty()));
+        assert!(!app.show_session_manager);
+    }
+
+    #[test]
+    fn typing_in_the_start_screen_manager_goes_to_the_prompt() {
+        let mut app = manager_app(false);
+        for c in "xdn".chars() {
+            assert_eq!(press(&mut app, c), AppEventOutcome::Continue);
+        }
+        assert!(!app.show_session_manager);
+        assert_eq!(app.input, "xdn");
     }
 
     #[test]

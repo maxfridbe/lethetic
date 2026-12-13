@@ -52,6 +52,13 @@ use ratatui::layout::Rect;
 use ratatui::widgets::ListState;
 use std::env;
 
+/// A destructive session-manager action that needs a second keypress.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionConfirm {
+    Delete(String),
+    Wipe,
+}
+
 pub struct App {
     pub input: String,
     pub cursor_pos: usize,
@@ -158,6 +165,8 @@ pub struct App {
     session_cleanup_targets: Vec<SessionCleanupTarget>,
     pub session_list_state: ListState,
     pub show_session_manager: bool,
+    /// A destructive session-manager key waiting for its second press.
+    pub pending_session_confirm: Option<SessionConfirm>,
     pub needs_save: bool,
     pub request_start_time: Option<tokio::time::Instant>,
     pub is_asking_user: bool,
@@ -434,6 +443,7 @@ impl App {
             session_cleanup_targets: Vec::new(),
             session_list_state: ListState::default(),
             show_session_manager: false,
+            pending_session_confirm: None,
             needs_save: false,
             request_start_time: None,
             is_asking_user: false,

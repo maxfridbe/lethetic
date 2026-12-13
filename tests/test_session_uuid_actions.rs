@@ -87,6 +87,14 @@ async fn session_manager_actions_use_registered_uuids() {
 
     app.show_session_manager = true;
     app.session_list_state.select(Some(second_index));
+    // Delete asks for a second press before it acts.
+    assert_eq!(
+        handle_key(
+            &mut app,
+            KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE)
+        ),
+        AppEventOutcome::Continue
+    );
     assert_eq!(
         handle_key(
             &mut app,
