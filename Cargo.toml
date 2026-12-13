@@ -13,7 +13,7 @@ strip = "symbols"
 
 [package]
 name = "lethetic"
-version = "26.1211.1"
+version = "26.1213.1"
 edition = "2024"
 
 [features]
