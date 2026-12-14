@@ -1,5 +1,16 @@
 use super::*;
 
+thread_local! {
+    /// fsyncs issued by this thread's database files (storage I/O is synchronous).
+    pub(super) static SYNCS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn syncs_during(operation: impl FnOnce()) -> usize {
+    let before = SYNCS.with(std::cell::Cell::get);
+    operation();
+    SYNCS.with(std::cell::Cell::get) - before
+}
+
 #[test]
 fn migrates_legacy_and_reopens_a_sqlite_database() {
     let temporary = tempfile::tempdir().unwrap();
@@ -139,4 +150,93 @@ fn sessions_have_independent_files_and_upgrade_aggregate_records() {
     source.close().unwrap();
     remove_scope(&one).unwrap();
     assert_eq!(read(&two, "ui_log.txt").unwrap().unwrap(), b"two");
+}
+
+// Every database session used to checkpoint on close, so even a read cost
+// several fsyncs, and each request wrote its two diagnostics in separate
+// sessions. On a disk with slow fsync (a CI runner after a large build) that
+// made a few headless requests take 30 s.
+#[test]
+fn reads_skip_the_close_checkpoint_and_diagnostics_share_one_session() {
+    let temporary = tempfile::tempdir().unwrap();
+    let session = temporary.path().join(".lethetic/sessions/one");
+    std::fs::create_dir_all(&session).unwrap();
+    write(&session, "session_state.json", b"{}").unwrap();
+    let wal = session.join("lethetic.db-wal");
+    assert_eq!(std::fs::metadata(&wal).unwrap().len(), 0);
+
+    let read_syncs = syncs_during(|| {
+        assert_eq!(
+            read(&session, "session_state.json").unwrap().unwrap(),
+            b"{}"
+        );
+    });
+    assert!(read_syncs <= 1, "a read issued {read_syncs} fsyncs");
+
+    let separate = syncs_during(|| {
+        write(&session, "last_raw_prompt.txt", b"prompt one").unwrap();
+        write(&session, "last_request.json", b"{\"n\":1}").unwrap();
+    });
+    let together = syncs_during(|| {
+        write_diagnostics(
+            &session,
+            &[
+                ("last_raw_prompt.txt", b"prompt two"),
+                ("last_request.json", b"{\"n\":2}"),
+            ],
+        )
+        .unwrap();
+    });
+    assert!(
+        together * 2 <= separate,
+        "diagnostics took {together} fsyncs, two writes {separate}"
+    );
+    let appended = syncs_during(|| {
+        append_diagnostic(&session, "cache.jsonl", b"one\n").unwrap();
+        append_diagnostic(&session, "cache.jsonl", b"two\n").unwrap();
+    });
+    let plain = syncs_during(|| {
+        append(&session, "logs.txt", b"one\n").unwrap();
+        append(&session, "logs.txt", b"two\n").unwrap();
+    });
+    assert!(
+        appended < plain,
+        "diagnostic appends {appended}, plain {plain}"
+    );
+
+    // Writes still checkpoint: the database file alone holds everything.
+    assert_eq!(std::fs::metadata(&wal).unwrap().len(), 0);
+    let image =
+        ContentDatabase::memory(&std::fs::read(session.join(DATABASE_NAME)).unwrap()).unwrap();
+    assert_eq!(
+        image.read("", "last_raw_prompt.txt").unwrap().unwrap(),
+        b"prompt two"
+    );
+    assert_eq!(
+        image.read("", "last_request.json").unwrap().unwrap(),
+        b"{\"n\":2}"
+    );
+    assert_eq!(
+        image.read("", "cache.jsonl").unwrap().unwrap(),
+        b"one\ntwo\n"
+    );
+    assert_eq!(
+        image.read("", "session_state.json").unwrap().unwrap(),
+        b"{}"
+    );
+}
+
+#[test]
+fn diagnostics_migrate_legacy_files() {
+    let temporary = tempfile::tempdir().unwrap();
+    let root = temporary.path().join(".lethetic");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("last_request.json"), b"old").unwrap();
+    std::fs::write(root.join("cache.jsonl"), b"old\n").unwrap();
+    write_diagnostics(&root, &[("last_request.json", b"new")]).unwrap();
+    append_diagnostic(&root, "cache.jsonl", b"new\n").unwrap();
+    assert!(!root.join("last_request.json").exists());
+    assert!(!root.join("cache.jsonl").exists());
+    assert_eq!(read(&root, "last_request.json").unwrap().unwrap(), b"new");
+    assert_eq!(read(&root, "cache.jsonl").unwrap().unwrap(), b"old\nnew\n");
 }

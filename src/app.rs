@@ -37,7 +37,9 @@ pub(crate) use transcript::{
 
 pub use accounting::PARTIAL_CHECKPOINT_INTERVAL;
 pub(crate) use accounting::apply_accounting_totals_to_user_block;
-pub(crate) use session_state::{append_session_file, write_session_file};
+pub(crate) use session_state::{
+    append_session_diagnostic, append_session_file, write_session_diagnostics, write_session_file,
+};
 
 use crate::commands::CommandId;
 use crate::config::Config;

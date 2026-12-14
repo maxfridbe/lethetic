@@ -546,6 +546,22 @@ pub(crate) fn write_session_file(
     crate::storage::native::write(std::path::Path::new(session_dir), file_name, content)
 }
 
+/// Per-request provider diagnostics; see [`crate::storage::native::write_diagnostics`].
+pub(crate) fn write_session_diagnostics(
+    session_dir: &str,
+    files: &[(&str, &[u8])],
+) -> Result<(), String> {
+    crate::storage::native::write_diagnostics(std::path::Path::new(session_dir), files)
+}
+
+pub(crate) fn append_session_diagnostic(
+    session_dir: &str,
+    file_name: &str,
+    content: &[u8],
+) -> Result<(), String> {
+    crate::storage::native::append_diagnostic(std::path::Path::new(session_dir), file_name, content)
+}
+
 pub(crate) fn append_session_file(
     session_dir: &str,
     file_name: &str,

@@ -102,8 +102,15 @@ pub fn write(directory: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
 }
 
 pub fn append(directory: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
+    append_with(directory, name, bytes, false)
+}
+
+fn append_with(directory: &Path, name: &str, bytes: &[u8], relaxed: bool) -> Result<(), String> {
     with_database(directory, |db, scope, directory| {
         let legacy = read_legacy(directory, name)?;
+        if relaxed && legacy.is_none() {
+            relax_commit_sync(db)?;
+        }
         db.transaction(|| {
             if !db.contains(scope, name)?
                 && let Some(legacy) = &legacy
@@ -117,6 +124,48 @@ pub fn append(directory: &Path, name: &str, bytes: &[u8]) -> Result<(), String> 
         }
         Ok(())
     })
+}
+
+/// Replace per-request provider diagnostics (the last raw prompt and request)
+/// in one database session. They are rewritten on every request, so their
+/// commit skips the per-commit WAL fsync (synchronous=NORMAL keeps a WAL
+/// database consistent). Closing still checkpoints with fsyncs, so they are
+/// durable when this returns. A legacy file being migrated keeps full syncs.
+pub fn write_diagnostics(directory: &Path, files: &[(&str, &[u8])]) -> Result<(), String> {
+    with_database(directory, |db, scope, directory| {
+        let mut legacy = Vec::new();
+        for (name, _) in files {
+            if read_legacy(directory, name)?.is_some() {
+                legacy.push(*name);
+            }
+        }
+        if legacy.is_empty() {
+            relax_commit_sync(db)?;
+        }
+        db.transaction(|| {
+            for (name, bytes) in files {
+                db.remove(scope, name)?;
+                db.append_in_transaction(scope, name, bytes)?;
+            }
+            Ok(())
+        })?;
+        for name in legacy {
+            crate::platform::remove_file_nofollow(directory, &[], name).map_err(message)?;
+        }
+        Ok(())
+    })
+}
+
+/// Append to a per-request diagnostic log (cache.jsonl) with the same relaxed
+/// commit sync as [`write_diagnostics`].
+pub fn append_diagnostic(directory: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
+    append_with(directory, name, bytes, true)
+}
+
+fn relax_commit_sync(db: &ContentDatabase) -> Result<(), String> {
+    db.connection
+        .execute("PRAGMA synchronous=NORMAL")
+        .map_err(message)
 }
 
 /// Read a database-backed artifact by its historical logical path, or an
@@ -275,11 +324,23 @@ fn with_database<T>(
         }
         operation(&db, scope, &directory)
     })();
+    // Closing checkpoints the WAL into the database file and truncates it,
+    // which costs several fsyncs even when there is nothing to copy. An empty
+    // WAL means this connection committed nothing (every commit appends
+    // frames) and the database file is already complete, so a read skips it.
+    if wal_is_empty(root) {
+        db.connection.wal_auto_actions_disable();
+    }
     let close = db.close();
     match (result, close) {
         (Ok(result), Ok(())) => Ok(result),
         (Err(error), _) | (_, Err(error)) => Err(error),
     }
+}
+
+fn wal_is_empty(root: &Path) -> bool {
+    std::fs::symlink_metadata(root.join("lethetic.db-wal"))
+        .is_ok_and(|metadata| metadata.is_file() && metadata.len() == 0)
 }
 
 /// Upgrade the earlier aggregate layout without ever deleting the only copy.
@@ -425,6 +486,8 @@ impl turso_core::File for NativeFile {
         _kind: turso_core::io::FileSyncType,
     ) -> turso_core::Result<Completion> {
         self.access(|file| file.sync_all())?;
+        #[cfg(test)]
+        tests::SYNCS.with(|syncs| syncs.set(syncs.get() + 1));
         completion.complete(0);
         Ok(completion)
     }

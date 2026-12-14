@@ -711,9 +711,13 @@ fn trigger_llm_request_with_surface_and_prepared_start_impl(
     let prefix = session_dir.unwrap_or_else(|| ".lethetic/".to_string());
     let prefix_report = crate::context::record_request_prefix(&prefix, fingerprint);
 
-    let _ = crate::app::write_session_file(&prefix, "last_raw_prompt.txt", raw_prompt.as_bytes());
-    let _ =
-        crate::app::write_session_file(&prefix, "last_request.json", prepared_request.body_bytes());
+    let _ = crate::app::write_session_diagnostics(
+        &prefix,
+        &[
+            ("last_raw_prompt.txt", raw_prompt.as_bytes()),
+            ("last_request.json", prepared_request.body_bytes()),
+        ],
+    );
     let mut tokens = token_log::TokenRecorder::new(&prefix, config.record_tokens);
     tokens.start();
     let stream_request_id = request_id.clone();
@@ -1040,7 +1044,8 @@ fn trigger_llm_request_with_surface_and_prepared_start_impl(
                     );
                     if let Ok(mut line) = serde_json::to_vec(&cache_line) {
                         line.push(b'\n');
-                        let _ = crate::app::append_session_file(&prefix, "cache.jsonl", &line);
+                        let _ =
+                            crate::app::append_session_diagnostic(&prefix, "cache.jsonl", &line);
                     }
                     let _ = log_tx.send(StreamEvent::DebugLog(format!("CACHE|{cache_line}")));
                     let accounting = request_accounting(&config, &stream_request_id, usage, true);
