@@ -135,6 +135,7 @@ async fn run(
         ..Default::default()
     };
     let dir = workspace(todo);
+    let session = dir.path().join(".lethetic");
     let runtime = lethetic::tool_runtime::ToolRuntime::headless(dir.path().to_path_buf());
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(30),
@@ -148,7 +149,10 @@ async fn run(
                 workspace: dir.path().to_path_buf(),
                 initial_messages: Vec::new(),
                 add_initial_user_message: true,
-                session_dir: None,
+                // Each run keeps its provider diagnostics in its own workspace.
+                // With None they go to the process cwd (the package root), where
+                // concurrent tests share one database and its lock.
+                session_dir: Some(session.to_string_lossy().into_owned()),
                 request_hook: None,
                 transcript_hook: None,
                 cancellation: None,
@@ -160,6 +164,13 @@ async fn run(
     .expect("agent run timed out");
     let bodies = seen.lock().unwrap().clone();
     assert!(bodies.len() <= expected);
+    // The run's provider diagnostics land in its own session, not the cwd.
+    if let Some(last) = bodies.last() {
+        let stored = lethetic::storage::native::read(&session, "last_request.json")
+            .unwrap()
+            .expect("last_request.json in the run's session");
+        assert_eq!(&serde_json::from_slice::<Value>(&stored).unwrap(), last);
+    }
     (result, bodies)
 }
 
